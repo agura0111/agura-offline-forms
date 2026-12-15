@@ -8,7 +8,7 @@
  */
 'use strict';
 (() => {
-const APP_VERSION = '2026-12-15.3';
+const APP_VERSION = '2026-12-15.4';
 const ITER = 310000;
 const IDLE_LOCK_MS = 10 * 60 * 1000;
 const FORM_NAMES = {consent: '同意書', interview: 'インタビューシート', counseling: 'カウンセリングシート'};
@@ -758,7 +758,8 @@ async function recordDetail(key, note) {
 }
 function editRecord(entry) {
   const r = entry.record, d = r[r.form];
-  const back = async () => { if (await ask('修正をやめますか？ 直した内容は保存されません。', 'やめる', '続ける')) recordDetail(entry.key); };
+  // 修正の画面はお客様が操作することもあるので、やめたときも保存したときと同じくロック画面へ戻す(パスコードなしでスタッフ画面に入れないように)
+  const back = async () => { if (await ask('修正をやめますか？ 直した内容は保存されません。', 'やめる', '続ける')) lockScreen(); };
   const saved = () => render('thanks', h('div', {class: 'thanks'},
     h('h1', {text: '修正を保存しました'}),
     h('p', {text: 'タブレットをスタッフにお返しください。'}),
