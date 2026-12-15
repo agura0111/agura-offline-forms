@@ -8,7 +8,7 @@
  */
 'use strict';
 (() => {
-const APP_VERSION = '2026-12-15.2';
+const APP_VERSION = '2026-12-15.3';
 const ITER = 310000;
 const IDLE_LOCK_MS = 10 * 60 * 1000;
 const FORM_NAMES = {consent: '同意書', interview: 'インタビューシート', counseling: 'カウンセリングシート'};
@@ -31,7 +31,7 @@ function h(tag, props, ...kids) {
 let view = '';
 function render(name, node) {
   view = name;
-  $app.replaceChildren(node);
+  $app.replaceChildren(S.test ? testBanner() : '', node);
   window.scrollTo(0, 0);
 }
 function busy(button, text) {
@@ -94,7 +94,7 @@ async function openFile(text, pass, kind) {
 }
 
 /* ---------- 端末内の保存(IndexedDB、値は暗号化) ---------- */
-const DB = (() => {
+const realDB = (() => {
   let opening;
   const open = () => opening || (opening = new Promise((resolve, reject) => {
     const req = indexedDB.open('agura-offline-forms', 1);
@@ -120,7 +120,17 @@ const DB = (() => {
   };
 })();
 
-const S = {key: null, vault: null, data: null, newCustomers: [], customer: null, plan: null, lastTouch: Date.now()};
+// お試しモードの間は、端末(IndexedDB)に一切書かず、メモリの中だけで動かす。終わると全部消える
+const MEM = new Map();
+const DB = {
+  get: k => S.test ? Promise.resolve(MEM.has(k) ? structuredClone(MEM.get(k)) : undefined) : realDB.get(k),
+  put: (k, v) => S.test ? (MEM.set(k, structuredClone(v)), Promise.resolve()) : realDB.put(k, v),
+  del: k => S.test ? (MEM.delete(k), Promise.resolve()) : realDB.del(k),
+  keys: () => S.test ? Promise.resolve([...MEM.keys()]) : realDB.keys(),
+  clear: () => S.test ? (MEM.clear(), Promise.resolve()) : realDB.clear(),
+};
+
+const S = {key: null, vault: null, data: null, newCustomers: [], customer: null, plan: null, test: false, lastTouch: Date.now()};
 
 async function saveData(tablet) {
   await DB.put('data', await seal(S.key, tablet));
@@ -144,7 +154,7 @@ async function listRecords() {
 async function saveRecord(form, body) {
   const c = S.customer;
   const record = {
-    id: crypto.randomUUID(), form, created_at: nowLocal(), app_version: APP_VERSION, backup_generated: S.data.backup_generated,
+    id: crypto.randomUUID(), revision: 1, form, created_at: nowLocal(), app_version: APP_VERSION, backup_generated: S.data.backup_generated,
     customer: c.source === 'backup'
       ? {source: 'backup', id: c.id, full_name: c.full_name, full_name_kana: c.full_name_kana, phone: c.phone}
       : {source: 'new', local_id: c.local_id, full_name: c.full_name, full_name_kana: c.full_name_kana, phone: c.phone,
@@ -153,6 +163,18 @@ async function saveRecord(form, body) {
   };
   await DB.put('rec:' + record.id, {meta: {form, created_at: record.created_at, exported_at: null, backup_at: null}, box: await seal(S.key, record)});
   return record;
+}
+async function readRecord(key) {
+  const row = await DB.get(key);
+  return row ? {key, meta: row.meta, record: await unseal(S.key, row.box)} : null;
+}
+// 修正: 同じ id のまま版を上げ、前の内容は history に残す。送り済みでも「まだ」に戻し、送り直してもらう
+async function updateRecord(entry, body) {
+  const old = entry.record, at = nowLocal(), prev = {};
+  for (const k of ['consent', 'interview', 'counseling']) if (old[k]) prev[k] = old[k];
+  const record = {...old, ...body, revision: (old.revision || 1) + 1, edited_at: at, edited_app_version: APP_VERSION,
+    history: [...(old.history || []), {revision: old.revision || 1, saved_at: old.edited_at || old.created_at, ...prev}]};
+  await DB.put(entry.key, {meta: {...entry.meta, edited_at: at, exported_at: null, backup_at: null}, box: await seal(S.key, record)});
 }
 
 /* ---------- 起動・ロック ---------- */
@@ -188,10 +210,14 @@ function setupScreen() {
     h('p', {text: 'はじめに、PCのバックアップビューアーで作った「タブレット用データ」(.agtab) を読み込みます。パスコードは、書き出すときに決めたものです。このパスコードで、アプリを開きます。'}),
     h('label', {class: 'field'}, h('span', {text: 'タブレット用データ'}), file),
     h('label', {class: 'field'}, h('span', {text: 'パスコード'}), pass),
-    go, msg));
+    go, msg,
+    h('div', {class: 'try-box'},
+      h('p', {class: 'sub', text: '名簿がなくても、架空のお客様と見本の書類で、操作を試せます。'}),
+      h('button', {class: 'wide center', text: 'お試しモードで使ってみる', onclick: () => startTest(null)}))));
 }
 
 function lockScreen() {
+  if (S.test) return testLockScreen();
   S.key = null; S.data = null; S.newCustomers = []; S.customer = null; S.plan = null;
   const pass = h('input', {type: 'password', autocomplete: 'off'});
   const msg = h('p', {class: 'err'});
@@ -214,6 +240,7 @@ function lockScreen() {
     h('p', {class: 'sub', text: 'スタッフ用のパスコードを入れてください。'}),
     h('label', {class: 'field'}, h('span', {text: 'パスコード'}), pass),
     go, msg,
+    h('button', {class: 'ghost', text: 'お試しモード（練習用・パスコードなし）', onclick: () => startTest(null)}),
     h('button', {class: 'ghost', text: 'パスコードを忘れた・この端末の中身を全部消す', onclick: resetAll})));
   setTimeout(() => pass.focus(), 50);
 }
@@ -254,14 +281,15 @@ async function home(note) {
   render('home', h('div', null,
     h('div', {class: 'top'},
       h('div', {class: 'grow'}, h('h1', {text: 'あ蔵 書類（オフライン）'}),
-        h('p', {class: 'sub', text: '名簿: ' + S.data.backup_generated + ' 時点のバックアップ／' + S.data.customers.length + '人'})),
+        h('p', {class: 'sub', text: S.test ? 'お試し用の架空のお客様 ' + S.data.customers.length + '人（「お試し」「練習」で探せます）' : '名簿: ' + S.data.backup_generated + ' 時点のバックアップ／' + S.data.customers.length + '人'})),
       h('button', {text: 'ロック', onclick: lockScreen})),
     note ? h('p', {class: 'notice', text: '✓ ' + note}) : null,
     h('section', {class: 'card'}, search, h('div', {style: 'margin-top:12px'}, results),
       h('button', {class: 'accent big wide', text: '＋ 新規のお客様（名簿にいない方）', onclick: newCustomerScreen})),
     h('section', {class: 'card'},
       h('button', {class: 'wide', text: '記入した書類　' + recs.length + '件' + (unsent ? '（まだ送っていない ' + unsent + '件）' : ''), onclick: recordsScreen}),
-      h('button', {class: 'wide', text: '名簿・書類の形を新しくする（タブレット用データを読み込む）', onclick: updateDataScreen})),
+      S.test ? null : h('button', {class: 'wide', text: '名簿・書類の形を新しくする（タブレット用データを読み込む）', onclick: updateDataScreen}),
+      S.test ? null : h('button', {class: 'wide', text: 'お試しモード（いまの書類の形と、架空のお客様で練習する）', onclick: () => startTest({interview: S.data.interview, counseling: S.data.counseling, consents: S.data.consents})})),
     h('p', {class: 'footer', text: (ready ? 'この端末はオフラインで使えます' : 'オフラインの準備ができていません。一度ネットにつながった状態で開き直してください') + '　／　版 ' + APP_VERSION})));
   setTimeout(() => search.focus(), 50);
 }
@@ -303,7 +331,7 @@ async function customerScreen(c) {
       h('button', {class: 'big wide', text: 'インタビューシート', onclick: () => plan(['interview'])}),
       h('button', {class: 'big wide', text: 'カウンセリングシート', onclick: () => plan(['counseling'])})),
     mine.length ? h('section', {class: 'card'}, h('h2', {text: 'この端末で記入済み'}),
-      mine.map(r => h('p', {text: shortTime(r.meta.created_at) + '　' + FORM_NAMES[r.meta.form] + (r.record.counseling ? '（' + r.record.counseling.sheet_label + '）' : '')}))) : null));
+      h('div', {class: 'rec-list'}, mine.map(r => recRow(r, false)))) : null));
 }
 
 /* スタッフが書類の種類を選んでから、お客様に渡す */
@@ -346,7 +374,7 @@ function nextForm() {
   else counselingForm(S.plan.sheet);
 }
 function steps() {
-  if (S.plan.forms.length < 2) return null;
+  if (!S.plan || S.plan.forms.length < 2) return null;
   return h('div', {class: 'steps'}, S.plan.forms.map((f, i) => h('span', {class: i < S.plan.index ? 'done' : i === S.plan.index ? 'now' : '', text: (i + 1) + '. ' + FORM_NAMES[f]})));
 }
 async function cancelForm() {
@@ -363,8 +391,8 @@ function thanks() {
     h('p', {text: 'タブレットをスタッフにお返しください。'}),
     h('button', {class: 'primary big', text: 'スタッフに戻す', onclick: lockScreen})));
 }
-function formHeader(title) {
-  return h('div', null, h('div', {class: 'top'}, h('h1', {class: 'grow', text: title}), h('button', {text: '中止', onclick: cancelForm})), steps());
+function formHeader(title, onCancel) {
+  return h('div', null, h('div', {class: 'top'}, h('h1', {class: 'grow', text: title}), h('button', {text: '中止', onclick: onCancel || cancelForm})), steps());
 }
 
 /* ---------- 同意書 ---------- */
@@ -424,12 +452,21 @@ function signaturePad() {
   };
 }
 
-function consentForm(doc) {
-  const t = doc.template || {}, c = S.customer;
+function consentChecked(c, row) {
+  const r = c.extra_checks_result || {};
+  if (row.kind === 'consent_label') return !!c.agreed_checked;
+  if (row.kind === 'future_label') return !!c.future_checked;
+  if (row.kind === 'common_extra') return !!(r.common || {})[row.id];
+  return !!((r.addenda || {})[row.code] || {})[row.id];
+}
+function consentForm(doc, opt = {}) {
+  const t = doc.template || {}, init = opt.initial, c = init ? {full_name: init.agreed_name, postal_code: init.postal_code, address: init.agreed_address} : S.customer;
+  const onDone = opt.onSave || (body => finishForm('consent', body));
   const checks = consentChecks(t).map(row => {
-    const box = h('input', {type: 'checkbox'});
+    const box = h('input', {type: 'checkbox', checked: init ? consentChecked(init, row) : false});
     const label = h('label', {class: 'check'}, box, h('span', null, row.required ? h('span', {class: 'req', text: '必須　'}) : null, row.label));
     box.addEventListener('change', () => { label.classList.toggle('on', box.checked); label.classList.remove('missing'); });
+    label.classList.toggle('on', box.checked);
     return {row, box, label};
   });
   const name = h('input', {type: 'text', value: c.full_name || '', autocomplete: 'off'});
@@ -439,7 +476,7 @@ function consentForm(doc) {
   const pad = mode === 'text_only' ? null : signaturePad();
   const msg = h('p', {class: 'err'});
   const sections = list => values(list).map(s => [s.title ? h('h3', {text: s.title}) : null, s.body ? h('p', {text: s.body}) : null]);
-  const save = h('button', {class: 'primary big', text: '同意して次へ', onclick: async () => {
+  const save = h('button', {class: 'primary big', text: init ? '修正を保存' : '同意して次へ', onclick: async () => {
     let first = null;
     const miss = el => { el.classList.add('missing'); first = first || el; };
     for (const ch of checks) if (ch.row.required && !ch.box.checked) miss(ch.label);
@@ -454,7 +491,7 @@ function consentForm(doc) {
     const pick = kind => { const ch = checks.find(x => x.row.kind === kind); return ch ? ch.box.checked : checks.filter(x => x.row.required).every(x => x.box.checked); };
     const done = busy(save, '保存しています…');
     try {
-      await finishForm('consent', {consent: {
+      await onDone({consent: {
         document_key: doc.key, document_title: doc.title, consent_version: doc.version, template: t,
         agreed_name: name.value.trim(), postal_code: postal.value.trim(), agreed_address: address.value.trim(),
         agreed_checked: pick('consent_label'), future_checked: checks.some(x => x.row.kind === 'future_label') ? pick('future_label') : false,
@@ -463,7 +500,8 @@ function consentForm(doc) {
     } catch (e) { msg.textContent = '保存できませんでした: ' + e.message; done(); }
   }});
   render('form', h('div', null,
-    formHeader(doc.title || '同意書'),
+    formHeader((doc.title || '同意書') + (init ? '（修正）' : ''), opt.onCancel),
+    init ? h('p', {class: 'notice soft', text: '前の内容が入っています。直すところを直して、ご署名をもう一度お願いします。'}) : null,
     h('section', {class: 'form doc-body'},
       sections(t.sections),
       values(t.addenda).length ? h('h2', {text: '追加同意事項'}) : null,
@@ -489,8 +527,9 @@ function optionList(raw) {
   }).filter(o => o.value !== '');
 }
 
-function fieldsForm({title, fields, prefill, saveText, onSave}) {
+function fieldsForm({title, fields, prefill, initial, saveText, onSave, onCancel, note}) {
   const vals = {}, blocks = new Map(), prevMatch = new Map();
+  let quiet = !!initial; // 修正で開いた直後は、連動の「自動で選ぶ・消す・案内を出す」を動かさない
   const isStaff = f => f.visibility_scope === 'staff' || f.submitted_by === 'staff';
   const showTargets = new Set();
   for (const f of fields) for (const r of values(f.conditional_rules)) if (r.enabled !== false && r.action === 'show') showTargets.add(String(r.target_key));
@@ -513,7 +552,8 @@ function fieldsForm({title, fields, prefill, saveText, onSave}) {
       wrap.append(h('p', {class: 'help', text: 'オフラインでは人型図は使えません。気になる箇所は、ほかの欄にお書きください。'}));
       return wrap;
     }
-    if (prefill && f.customer_field && prefill[f.customer_field]) vals[key] = String(prefill[f.customer_field]);
+    if (initial && initial[key] !== undefined) vals[key] = type === 'checkbox' ? (initial[key] ? '1' : '') : (Array.isArray(initial[key]) ? [...initial[key]] : String(initial[key]));
+    else if (prefill && f.customer_field && prefill[f.customer_field]) vals[key] = String(prefill[f.customer_field]);
     if (['select', 'radio', 'checkbox_group', 'checkbox'].includes(type)) {
       const multi = type === 'checkbox_group';
       const options = type === 'checkbox' ? [{value: '1', label: 'はい'}] : f._options;
@@ -557,14 +597,14 @@ function fieldsForm({title, fields, prefill, saveText, onSave}) {
         const s = get(String(r.target_key)), target = blocks.get(String(r.target_key));
         if (!matches) return;
         if (r.action === 'show') s.show = true;
-        else if (r.action === 'hide') { s.hide = true; if (!was && r.on_clear === 'clear' && target) setValue(target.f, Array.isArray(vals[target.f.key]) ? [] : ''); }
+        else if (r.action === 'hide') { s.hide = true; if (!was && !quiet && r.on_clear === 'clear' && target) setValue(target.f, Array.isArray(vals[target.f.key]) ? [] : ''); }
         else if (r.action === 'require' || r.action === 'optional') s.req = r.action === 'require';
         else if (r.action === 'exclude' && r.target_option) s.excl.add(String(r.target_option));
-        else if (r.action === 'set' && r.target_option && !was && target) {
+        else if (r.action === 'set' && r.target_option && !was && !quiet && target) {
           setValue(target.f, String(target.f.type) === 'checkbox_group' ? [...new Set([...(vals[target.f.key] || []), String(r.target_option)])] : String(r.target_option));
         }
         if (r.reason_text) s.reasons.push(String(r.reason_text));
-        if (!was && r.popup_text) popups.push(String(r.popup_text));
+        if (!was && !quiet && r.popup_text) popups.push(String(r.popup_text));
       });
     }
     for (const [key, b] of blocks) {
@@ -606,26 +646,133 @@ function fieldsForm({title, fields, prefill, saveText, onSave}) {
     const done = busy(save, '保存しています…');
     try { await onSave(payload); } catch (e) { msg.textContent = '保存できませんでした: ' + e.message; done(); }
   }});
-  update();
-  render('form', h('div', null, formHeader(title),
+  update(); quiet = false;
+  render('form', h('div', null, formHeader(title, onCancel),
+    note ? h('p', {class: 'notice soft', text: note}) : null,
     h('section', {class: 'form'}, customerPart,
       staffPart.childNodes.length ? h('div', {class: 'staff-area'}, h('h2', {text: '店側記入欄（スタッフが記入）'}), staffPart) : null),
     msg, h('div', {class: 'bar'}, save)));
 }
 
-function interviewForm() {
+function interviewFields() {
   const def = S.data.interview;
-  const fields = def.fields.map(f => ({...f, _options: optionList(Array.isArray(f.options) || (f.options && typeof f.options === 'object')
+  return def.fields.map(f => ({...f, _options: optionList(Array.isArray(f.options) || (f.options && typeof f.options === 'object')
     ? f.options : f.key === 'lead_sources' ? def.lead_sources : f.key === 'experienced_treatments' ? def.treatments : [])}));
+}
+const sheetFields = sheet => sheet.fields.map(f => ({...f, _options: optionList(f.options)}));
+// 古い記録(項目の形を残していない版)は、いまの書類の形で読む
+function fieldsOf(record) {
+  const d = record[record.form] || {};
+  if (Array.isArray(d.fields)) return d.fields;
+  if (record.form === 'interview') return S.data.interview ? interviewFields() : [];
+  const sheet = (S.data.counseling || []).find(x => x.type === d.sheet_type);
+  return sheet ? sheetFields(sheet) : [];
+}
+
+function interviewForm() {
+  const def = S.data.interview, fields = interviewFields();
   fieldsForm({title: 'インタビューシート', fields, prefill: S.customer, saveText: S.plan.index < S.plan.forms.length - 1 ? '保存して次へ' : '保存する',
-    onSave: payload => finishForm('interview', {interview: {schema_version: def.version, payload}})});
+    onSave: payload => finishForm('interview', {interview: {schema_version: def.version, fields, payload}})});
 }
 
 function counselingForm(sheet) {
-  const fields = sheet.fields.map(f => ({...f, _options: optionList(f.options)}));
+  const fields = sheetFields(sheet);
   fieldsForm({title: sheet.label, fields, prefill: null, saveText: '保存する',
     onSave: payload => finishForm('counseling', {counseling: {sheet_type: sheet.type, sheet_label: sheet.label, schema_version: sheet.version,
-      submitted_by: sheet.staff_only ? 'staff' : 'customer', payload}})});
+      submitted_by: sheet.staff_only ? 'staff' : 'customer', fields, payload}})});
+}
+
+/* ---------- 見返す・修正する ---------- */
+const formTitle = r => FORM_NAMES[r.form] + (r.counseling ? '（' + r.counseling.sheet_label + '）' : '');
+function recRow(r, withState = true) {
+  const st = statusOf(r.meta), c = r.record.customer;
+  return h('button', {class: 'rec', onclick: () => recordDetail(r.key)},
+    h('span', {class: 'grow'},
+      h('span', {class: 'rec-name'}, (c.full_name || '(名前なし)') + ' 様', c.source === 'new' ? h('span', {class: 'tag new', text: '新規'}) : null,
+        r.meta.edited_at ? h('span', {class: 'tag', text: '修正あり'}) : null),
+      h('span', {class: 'sub block', text: shortTime(r.meta.created_at) + '　' + formTitle(r.record)})),
+    withState ? h('span', {class: 'state ' + st.cls, text: st.text}) : null,
+    h('span', {class: 'chev', text: '›'}));
+}
+function showValue(f, v) {
+  if (v === true) return 'はい';
+  const label = x => { const o = (f && f._options || []).find(o => o.value === String(x)); return o ? o.label : String(x); };
+  return Array.isArray(v) ? v.map(label).join('、') : label(v);
+}
+function answersView(record) {
+  const d = record[record.form] || {}, payload = d.payload || {}, fields = fieldsOf(record);
+  const known = new Set(), mine = [], staff = [];
+  const isStaff = f => f.visibility_scope === 'staff' || f.submitted_by === 'staff';
+  for (const f of [...fields].sort((a, b) => (a.sort || 0) - (b.sort || 0))) {
+    if (!f || !f.key || ['info', 'body_diagram'].includes(String(f.type))) continue;
+    known.add(String(f.key));
+    const v = payload[f.key];
+    if (v === undefined || v === '' || (Array.isArray(v) && !v.length)) continue;
+    (isStaff(f) ? staff : mine).push(h('div', {class: 'ans'}, h('div', {class: 'q-label', text: f.label || f.key}), h('div', {class: 'q-value', text: showValue(f, v)})));
+  }
+  for (const [k, v] of Object.entries(payload)) if (!known.has(k)) mine.push(h('div', {class: 'ans'}, h('div', {class: 'q-label', text: k}), h('div', {class: 'q-value', text: showValue(null, v)})));
+  return [mine.length ? mine : h('p', {class: 'sub', text: '答えが入っている項目はありません。'}),
+    staff.length ? h('div', {class: 'staff-area'}, h('h2', {text: '店側記入欄'}), staff) : null];
+}
+function consentView(c) {
+  const t = c.template || {}, sections = list => values(list).map(s => [s.title ? h('h3', {text: s.title}) : null, s.body ? h('p', {text: s.body}) : null]);
+  return [
+    h('h2', {text: 'ご同意内容'}),
+    consentChecks(t).map(row => { const on = consentChecked(c, row); return h('div', {class: 'chk ' + (on ? 'on' : 'off')}, h('span', {class: 'box', text: on ? '✓' : ''}), h('span', {text: row.label})); }),
+    h('h2', {text: 'お客様情報'}),
+    h('div', {class: 'ans'}, h('div', {class: 'q-label', text: 'お名前'}), h('div', {class: 'q-value', text: c.agreed_name || '—'})),
+    h('div', {class: 'ans'}, h('div', {class: 'q-label', text: '郵便番号'}), h('div', {class: 'q-value', text: c.postal_code || '—'})),
+    h('div', {class: 'ans'}, h('div', {class: 'q-label', text: 'ご住所'}), h('div', {class: 'q-value', text: c.agreed_address || '—'})),
+    c.signature_mode === 'text_only' ? null : [h('h2', {text: 'ご署名'}), c.signature_image ? h('img', {class: 'sig-img', src: c.signature_image, alt: 'ご署名'}) : h('p', {class: 'sub', text: 'なし'})],
+    h('details', {class: 'doc-text'}, h('summary', {text: '同意書の文面を見る'}),
+      h('div', {class: 'doc-body'}, sections(t.sections),
+        values(t.addenda).map(ad => [ad.title ? h('h3', {text: '● ' + ad.title}) : null, values(ad.sections).length ? sections(ad.sections) : (ad.body ? h('p', {text: ad.body}) : null)]),
+        values(t.footer).map(line => h('p', {class: 'doc-footer', text: line})))),
+  ];
+}
+async function recordDetail(key, note) {
+  const entry = await readRecord(key);
+  if (!entry) return recordsScreen();
+  const r = entry.record, c = r.customer, st = statusOf(entry.meta);
+  render('detail', h('div', null,
+    h('div', {class: 'top'}, h('h1', {class: 'grow', text: formTitle(r)}), h('button', {text: '一覧へ', onclick: recordsScreen})),
+    note ? h('p', {class: 'notice', text: '✓ ' + note}) : null,
+    h('section', {class: 'card summary'},
+      h('div', {class: 'grow'},
+        h('div', {class: 'rec-name big-name'}, (c.full_name || '(名前なし)') + ' 様', c.source === 'new' ? h('span', {class: 'tag new', text: '新規'}) : null),
+        h('div', {class: 'sub', text: '記入 ' + shortTime(r.created_at)}),
+        r.edited_at ? h('div', {class: 'sub', text: '修正 ' + shortTime(r.edited_at) + '（' + ((r.revision || 1) - 1) + '回目）'}) : null),
+      h('span', {class: 'state ' + st.cls, text: st.text})),
+    h('section', {class: 'card form'}, r.form === 'consent' ? consentView(r.consent) : answersView(r)),
+    h('section', {class: 'card'},
+      h('button', {class: 'primary big wide center', text: '修正する', onclick: () => editRecord(entry)}),
+      h('p', {class: 'sub', text: r.form === 'consent' ? '同意書を直すときは、ご署名をもう一度いただきます。' : '直した内容で上書きします。前の内容も記録に残ります。'
+        + (entry.meta.exported_at ? '\n送り済みの書類です。直したら、もう一度送ってください。' : '')}),
+      h('div', {class: 'row end'}, h('button', {class: 'danger', text: 'この書類を削除', onclick: async () => {
+        if (!await ask((c.full_name || '') + ' 様の' + formTitle(r) + 'を、この端末から削除します。' + (entry.meta.exported_at ? '' : '\nまだ送っていません。') + '\n元に戻せません。', '削除する', 'やめる')) return;
+        await DB.del(key); recordsScreen();
+      }}))),
+    (r.history || []).length ? h('section', {class: 'card soft'}, h('h2', {text: '修正の記録'}),
+      [...r.history].reverse().map(x => h('p', {class: 'sub', text: x.revision + '版目　' + shortTime(x.saved_at) + ' に保存'})),
+      h('p', {class: 'sub', text: (r.revision || 1) + '版目（いまの内容）　' + shortTime(r.edited_at) + ' に保存'})) : null));
+}
+function editRecord(entry) {
+  const r = entry.record, d = r[r.form];
+  const back = async () => { if (await ask('修正をやめますか？ 直した内容は保存されません。', 'やめる', '続ける')) recordDetail(entry.key); };
+  const saved = () => render('thanks', h('div', {class: 'thanks'},
+    h('h1', {text: '修正を保存しました'}),
+    h('p', {text: 'タブレットをスタッフにお返しください。'}),
+    h('button', {class: 'primary big', text: 'スタッフに戻す', onclick: lockScreen})));
+  if (r.form === 'consent') {
+    consentForm({key: d.document_key, title: d.document_title, version: d.consent_version, template: d.template},
+      {initial: d, onCancel: back, onSave: async body => { await updateRecord(entry, body); saved(); }});
+    return;
+  }
+  const fields = fieldsOf(r);
+  if (!fields.length) { ask('この書類の項目の形が見つからないので、修正できません。', 'OK'); return; }
+  fieldsForm({title: formTitle(r) + '（修正）', fields, prefill: null, initial: d.payload || {}, saveText: '修正を保存', onCancel: back,
+    note: '前の内容が入っています。直すところを直して「修正を保存」を押してください。',
+    onSave: async payload => { await updateRecord(entry, {[r.form]: {...d, fields, payload}}); saved(); }});
 }
 
 /* ---------- 記入した書類・書き出し・控え ---------- */
@@ -649,6 +796,7 @@ async function mark(recs, field, at) {
   }
 }
 async function autoBackup() {
+  if (S.test) return 0;
   const recs = (await listRecords()).filter(r => !r.meta.backup_at && !r.meta.exported_at);
   if (!recs.length) return 0;
   const at = nowLocal();
@@ -667,21 +815,11 @@ async function recordsScreen() {
     const done = busy(ev.currentTarget, how === 'share' ? '準備しています…' : '保存しています…');
     try { await exportRecords(list, how, msg); } catch (e) { msg.className = 'err'; msg.textContent = '書き出せませんでした: ' + e.message; done(); }
   };
-  const list = h('div', {class: 'rec-list'});
-  for (const r of recs) {
-    const st = statusOf(r.meta), c = r.record.customer;
-    list.append(h('div', {class: 'rec'},
-      h('div', {class: 'grow'},
-        h('div', {class: 'rec-name'}, (c.full_name || '(名前なし)') + ' 様', c.source === 'new' ? h('span', {class: 'tag new', text: '新規'}) : null),
-        h('div', {class: 'sub', text: shortTime(r.meta.created_at) + '　' + FORM_NAMES[r.meta.form] + (r.record.counseling ? '（' + r.record.counseling.sheet_label + '）' : '')})),
-      h('span', {class: 'state ' + st.cls, text: st.text}),
-      h('button', {class: 'danger small', text: '削除', onclick: async () => {
-        if (!await ask((c.full_name || '') + ' 様の' + FORM_NAMES[r.meta.form] + 'を、この端末から削除します。' + (r.meta.exported_at ? '' : '\nまだ送っていません。') + '\n元に戻せません。', '削除する', 'やめる')) return;
-        await DB.del(r.key); recordsScreen();
-      }})));
-  }
+  const list = h('div', {class: 'rec-list'}, recs.map(r => recRow(r)));
   render('records', h('div', null,
     h('div', {class: 'top'}, h('h1', {class: 'grow', text: '記入した書類'}), h('button', {text: '戻る', onclick: home})),
+    S.test ? h('section', {class: 'card soft'}, h('h2', {text: 'お試しモードです'}),
+      h('p', {text: 'お試しで記入した書類は送れません。お試しを終わると、全部消えます。下の一覧から、見返し・修正を試せます。'})) :
     h('section', {class: 'card'},
       h('h2', {text: 'システムへ送る（復旧したら）'}),
       h('p', {class: 'count'}, h('span', {class: 'num', text: String(unsent.length)}), ' 件　まだ送っていない書類'),
@@ -698,14 +836,15 @@ async function recordsScreen() {
         }}))),
     h('section', {class: 'card'},
       h('h2', {text: '一覧'}),
-      h('p', {class: 'legend'}, h('span', {class: 'state todo', text: 'まだ'}), ' 端末の中だけ　', h('span', {class: 'state kept', text: '控えあり'}), ' ダウンロードに控え　', h('span', {class: 'state done', text: '送り済み'})),
+      S.test ? null : h('p', {class: 'legend'}, h('span', {class: 'state todo', text: 'まだ'}), ' 端末の中だけ　', h('span', {class: 'state kept', text: '控えあり'}), ' ダウンロードに控え　', h('span', {class: 'state done', text: '送り済み'})),
       recs.length ? list : h('p', {class: 'sub', text: 'まだありません。'})),
-    h('section', {class: 'card soft'},
+    S.test ? null : h('section', {class: 'card soft'},
       h('h2', {text: '自動の控えについて'}),
       h('p', {class: 'sub', text: '記入のあと、スタッフがロックを開けたときに、控えのない書類をダウンロードフォルダへ自動で保存します（暗号化済み・ファイル名 agura-shorui-hikae-…）。Chromeのデータが消えても、この控えから戻せます。送り終わったら、控えのファイルは消してかまいません。'}))));
 }
 
 async function exportRecords(recs, how, msg) {
+  if (S.test) throw new Error('お試しモードでは送れません。');
   const at = nowLocal(), text = await sealedFile(recs, at);
   if (how === 'share') {
     // 共有で送れるのは決まった種類だけなので、中身はそのままで .txt を付ける(取り込み側は中身で判定する)
@@ -750,10 +889,82 @@ function updateDataScreen() {
       go, msg)));
 }
 
+/* ---------- お試しモード ---------- */
+// 架空のお客様と見本の書類。ホームから入ったときは、書類の形だけ本物(名簿の .agtab にある形。お客様の情報は含まない)を使う
+const SAMPLE_CUSTOMERS = [
+  {id: 'sample-1', full_name: 'お試し 花子', full_name_kana: 'オタメシ ハナコ', phone: '090-0000-0001', gender: 'female', postal_code: '000-0000', address: '架空県 見本市 1-2-3', last_visit: '2026-11-20'},
+  {id: 'sample-2', full_name: 'お試し 太郎', full_name_kana: 'オタメシ タロウ', phone: '090-0000-0002', gender: 'male', last_visit: '2026-10-05'},
+  {id: 'sample-3', full_name: '練習 さくら', full_name_kana: 'レンシュウ サクラ', phone: '090-0000-0003', gender: 'female', last_visit: ''},
+];
+const YN = [['yes', 'あり'], ['no', 'なし']];
+const SAMPLE_FORMS = {
+  interview: {version: 'sample', lead_sources: [], treatments: [], fields: [
+    {key: 'full_name', label: 'お名前', type: 'text', required: true, customer_field: 'full_name', sort: 10},
+    {key: 'full_name_kana', label: 'ふりがな', type: 'text', customer_field: 'full_name_kana', sort: 20},
+    {key: 'phone', label: '電話番号', type: 'tel', customer_field: 'phone', sort: 30},
+    {key: 'lead_sources', label: 'あ蔵を知ったきっかけ（いくつでも）', type: 'checkbox_group', options: [['intro', 'ご紹介'], ['hp', 'ホームページ'], ['sns', 'SNS'], ['other', 'その他']], sort: 40},
+    {key: 'allergy_status', label: 'アレルギーはありますか', type: 'radio', options: YN, required: true, sort: 50,
+      conditional_rules: [{when_value: 'yes', target_key: 'allergy_detail', action: 'show'}, {when_value: 'yes', target_key: 'allergy_detail', action: 'require', reason_text: '内容をご記入ください'}]},
+    {key: 'allergy_detail', label: 'アレルギーの内容', type: 'textarea', visible: false, sort: 51},
+    {key: 'concerns', label: 'お悩み・ご要望', type: 'textarea', sort: 60},
+  ]},
+  counseling: [
+    {type: 'sample_female', label: '女性（お試し）', version: 'sample', staff_only: false, fields: [
+      {key: 'guide', label: 'ご案内', type: 'info', help_text: '本日の体調に合わせて施術します。気になることは何でもお書きください。', sort: 1},
+      {key: 'today_condition', label: '本日の体調', type: 'select', options: [['good', '良い'], ['normal', 'ふつう'], ['poor', '少し不調']], required: true, sort: 10,
+        conditional_rules: [{when_value: 'poor', target_key: 'poor_detail', action: 'show', popup_text: '無理のない範囲で施術します。'},
+          {when_value: 'poor', target_key: 'pressure', action: 'exclude', target_option: 'strong', reason_text: '体調が優れない日は、強めの圧は控えます'}]},
+      {key: 'poor_detail', label: '気になる症状', type: 'textarea', visible: false, required: true, sort: 11},
+      {key: 'pressure', label: '圧の好み', type: 'radio', options: [['soft', '弱め'], ['normal', 'ふつう'], ['strong', '強め']], sort: 20},
+      {key: 'areas', label: '特に気になる部位（いくつでも）', type: 'checkbox_group', options: ['首', '肩', '背中', '腰', '脚'], sort: 30},
+      {key: 'staff_note', label: '施術者メモ', type: 'textarea', visibility_scope: 'staff', sort: 500},
+    ]},
+    {type: 'sample_after', label: '施術後（店側・お試し）', version: 'sample', staff_only: true, fields: [
+      {key: 'treatment', label: '施術内容', type: 'text', sort: 10},
+      {key: 'finding', label: '所見', type: 'textarea', sort: 20},
+      {key: 'next', label: '次回のご提案', type: 'textarea', sort: 30},
+    ]},
+  ],
+  consents: [{key: 'sample', title: '施術同意書（お試し）', addenda: [], version: 'sample', last_used: '', count: 0, template: {
+    title: '施術同意書（お試し）',
+    sections: [{title: '1. 施術について', body: 'これはお試し用の見本の文面です。\n実際の同意書は、名簿の読み込みで入る本物の文面が使われます。'},
+      {title: '2. 体調について', body: '体調がすぐれないときは、施術の前にお知らせください。'}],
+    footer: ['癒しの空間 あ蔵（見本）'], extra_checks: [{id: 'photo', label: '施術の記録のため、写真を撮ることに同意します', required: false, sort_order: 50}],
+    signature_mode: 'both'}}],
+};
+async function startTest(forms) {
+  MEM.clear();
+  S.test = true;
+  S.key = await crypto.subtle.generateKey({name: 'AES-GCM', length: 256}, false, ['encrypt', 'decrypt']);
+  const f = forms && forms.interview ? forms : SAMPLE_FORMS;
+  S.data = {format: 'AGURA-TABLET-1', backup_generated: 'お試し用', customers: SAMPLE_CUSTOMERS,
+    interview: f.interview, counseling: f.counseling || [], consents: (f.consents && f.consents.length) ? f.consents : SAMPLE_FORMS.consents};
+  S.newCustomers = [];
+  home(forms ? 'お試しモードを始めました。書類の形はいまの本物、お客様は架空の3人です。' : 'お試しモードを始めました。お客様も書類も見本です。');
+}
+async function endTest() {
+  const n = [...MEM.keys()].filter(k => String(k).startsWith('rec:')).length;
+  if (n && !await ask('お試しを終わります。お試しで記入した ' + n + ' 件は消えます。', '終わる', '続ける')) return;
+  MEM.clear();
+  S.test = false; S.key = null; S.data = null; S.newCustomers = []; S.customer = null; S.plan = null;
+  S.vault ? lockScreen() : setupScreen();
+}
+function testBanner() {
+  return h('div', {class: 'test-banner'}, h('span', {class: 'grow'}, 'お試しモード', h('small', {text: '記入は残りません・送れません'})), h('button', {class: 'small', text: 'お試しを終わる', onclick: endTest}));
+}
+function testLockScreen() {
+  S.customer = null; S.plan = null;
+  render('lock', h('section', {class: 'card narrow'},
+    h('h1', {text: 'あ蔵 書類（オフライン）'}),
+    h('p', {class: 'sub', text: 'ここは本番ではスタッフのパスコードを入れる画面です。お試しモードなので、パスコードなしで開けます。'}),
+    h('button', {class: 'primary big wide center', text: '開く（お試し）', onclick: () => home()}),
+    h('button', {class: 'ghost', text: 'お試しを終わる', onclick: endTest})));
+}
+
 /* しばらく触らなければ、スタッフ画面はロックする(記入中の書類は除く) */
 document.addEventListener('pointerdown', () => { S.lastTouch = Date.now(); }, true);
 setInterval(() => {
-  if (S.key && ['home', 'customer', 'records', 'update', 'newcust', 'choose', 'thanks'].includes(view) && Date.now() - S.lastTouch > IDLE_LOCK_MS) lockScreen();
+  if (S.key && ['home', 'customer', 'records', 'detail', 'update', 'newcust', 'choose', 'thanks'].includes(view) && Date.now() - S.lastTouch > IDLE_LOCK_MS) lockScreen();
 }, 30000);
 
 start().catch(e => { $app.replaceChildren(h('p', {class: 'card narrow err', text: 'このブラウザでは動きません: ' + e.message})); });
