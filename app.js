@@ -8,7 +8,7 @@
  */
 'use strict';
 (() => {
-const APP_VERSION = '2026-12-15.12';
+const APP_VERSION = '2026-12-15.13';
 const ITER = 310000;
 const IDLE_LOCK_MS = 10 * 60 * 1000;
 // 長いパスコードで開いてから、この時間までは、お客様ごとのロックを暗証番号で開ける。過ぎたら長いパスコードに戻る
@@ -674,6 +674,15 @@ function optionList(raw) {
   }).filter(o => o.value !== '');
 }
 
+// 出産予定日 → 「妊娠20週3日」(予定日=280日目。オンラインの precheck と同じ計算)
+function weeksLabel(due) {
+  const d = new Date(due + 'T00:00:00');
+  if (!due || isNaN(d.getTime())) return '';
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  const g = Math.max(0, 280 - Math.round((d - t) / 86400000));
+  return '妊娠' + Math.floor(g / 7) + '週' + (g % 7) + '日';
+}
+
 function fieldsForm({title, fields, prefill, initial, saveText, onSave, onCancel, note, compact}) {
   const vals = {}, blocks = new Map(), prevMatch = new Map();
   let quiet = !!initial; // 修正で開いた直後は、連動の「自動で選ぶ・消す・案内を出す」を動かさない
@@ -722,7 +731,11 @@ function fieldsForm({title, fields, prefill, initial, saveText, onSave, onCancel
     } else {
       const control = type === 'textarea' ? h('textarea') : h('input', {type: {date: 'date', number: 'number', tel: 'tel', email: 'email'}[type] || 'text', autocomplete: 'off'});
       control.value = vals[key] || '';
-      control.addEventListener('input', () => { vals[key] = control.value; wrap.classList.remove('missing'); update(); });
+      control.addEventListener('input', () => {
+        vals[key] = control.value; wrap.classList.remove('missing');
+        if (key === 'expected_due_date' && blocks.has('pregnancy_weeks')) setValue(blocks.get('pregnancy_weeks').f, weeksLabel(control.value)); // 出産予定日 → 妊娠週数(オンラインと同じ)
+        update();
+      });
       b.sync = () => { control.value = vals[key] || ''; };
       wrap.append(control);
     }
@@ -1115,6 +1128,8 @@ document.addEventListener('pointerdown', () => { S.lastTouch = Date.now(); }, tr
 // 長いパスコードで開いてから時間がたったら、暗証番号では開けないようにする(アプリを裏に回していても)
 const expireCheck = () => { if (!S.test && S.key && S.unlockedAt && Date.now() - S.unlockedAt >= SESSION_MS && !['form', 'handover'].includes(view)) fullLock(); };
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') expireCheck(); });
+// 記入中に更新すると入力が消える(鍵は端末に残さないため)。万一の更新には確認を出す
+window.addEventListener('beforeunload', e => { if (view === 'form' && !S.test) { e.preventDefault(); e.returnValue = ''; } });
 setInterval(() => {
   expireCheck();
   if (S.key && ['home', 'customer', 'records', 'detail', 'update', 'newcust', 'choose', 'thanks', 'info'].includes(view) && Date.now() - S.lastTouch > IDLE_LOCK_MS) lockScreen();

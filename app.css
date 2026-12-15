@@ -1,6 +1,7 @@
 :root{--ink:#2a221c;--sub:#6d6157;--line:#d9cfc2;--bg:#f6f2ec;--card:#fff;--accent:#8a6a2f;--accent-soft:#f3ead9;--dark:#1a1310;--err:#b3261e}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
+html,body{overscroll-behavior-y:none} /* 上から引っ張っての更新を止める(記入中に消えるため) */
 body{margin:0;background:var(--bg);color:var(--ink);font-family:"Noto Sans JP","Hiragino Sans","Yu Gothic UI",sans-serif;font-size:18px;line-height:1.6}
 main{max-width:880px;margin:0 auto;padding:16px 16px 80px}
 h1{font-size:24px;margin:0 0 6px}
