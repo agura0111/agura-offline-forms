@@ -8,7 +8,7 @@
  */
 'use strict';
 (() => {
-const APP_VERSION = '2026-12-15.5';
+const APP_VERSION = '2026-12-15.6';
 const ITER = 310000;
 const IDLE_LOCK_MS = 10 * 60 * 1000;
 // 長いパスコードで開いてから、この時間までは、お客様ごとのロックを暗証番号で開ける。過ぎたら長いパスコードに戻る
@@ -336,26 +336,32 @@ async function home(note) {
   const unsent = recs.filter(r => !r.meta.exported_at).length;
   const results = h('div');
   const search = h('input', {type: 'search', placeholder: '氏名・ふりがな・電話番号で探す', autocomplete: 'off'});
+  let shown = 50;
   const draw = () => {
     const q = norm(search.value);
     results.replaceChildren();
-    if (!q) return;
     const all = [...S.newCustomers.map(c => ({...c, source: 'new'})), ...S.data.customers.map(c => ({...c, source: 'backup'}))];
-    const hits = all.filter(c => [c.full_name, c.full_name_kana, c.phone].some(v => norm(v).includes(q))).slice(0, 40);
+    // 検索が空のときは名簿の一覧(ふりがな順)。入力したら絞り込む
+    const list = q ? all.filter(c => [c.full_name, c.full_name_kana, c.phone].some(v => norm(v).includes(q)))
+      : all.sort((a, b) => String(a.full_name_kana || a.full_name || '').localeCompare(String(b.full_name_kana || b.full_name || ''), 'ja'));
+    const hits = list.slice(0, q ? 40 : shown);
     for (const c of hits) {
       results.append(h('button', {class: 'result', onclick: () => customerScreen(c)},
         h('span', null, h('span', {class: 'name', text: c.full_name || '(名前なし)'}), c.source === 'new' ? h('span', {class: 'tag new', text: 'この端末で新規'}) : null,
           h('br'), h('span', {class: 'sub', text: [c.full_name_kana, c.phone].filter(Boolean).join('　')})),
         h('span', {class: 'sub', text: c.last_visit ? '最終来店 ' + c.last_visit : ''})));
     }
-    if (!hits.length) results.append(h('p', {class: 'sub', text: '見つかりません。名簿にいない方は「新規のお客様」から記入してください。'}));
+    if (!hits.length) results.append(h('p', {class: 'sub', text: q ? '見つかりません。名簿にいない方は「新規のお客様」から記入してください。' : '名簿にお客様がいません。'}));
+    else if (!q && list.length > hits.length) results.append(h('button', {class: 'wide', text: 'さらに表示（残り ' + (list.length - hits.length) + '人）', onclick: () => { shown += 50; draw(); }}));
+    else if (q && list.length > hits.length) results.append(h('p', {class: 'sub', text: '先頭の40人だけ表示しています。もっと絞り込んでください。'}));
   };
   search.addEventListener('input', draw);
+  draw();
   const ready = 'serviceWorker' in navigator && navigator.serviceWorker.controller;
   render('home', h('div', null,
     h('div', {class: 'top'},
       h('div', {class: 'grow'}, h('h1', {text: 'あ蔵 書類（オフライン）'}),
-        h('p', {class: 'sub', text: S.test ? 'お試し用の架空のお客様 ' + S.data.customers.length + '人（「お試し」「練習」で探せます）' : '名簿: ' + S.data.backup_generated + ' 時点のバックアップ／' + S.data.customers.length + '人'})),
+        h('p', {class: 'sub', text: S.test ? 'お試し用の架空のお客様 ' + S.data.customers.length + '人（下の一覧から選べます）' : '名簿: ' + S.data.backup_generated + ' 時点のバックアップ／' + S.data.customers.length + '人'})),
       h('button', {text: 'ロック', onclick: lockScreen})),
     note ? h('p', {class: 'notice', text: '✓ ' + note}) : null,
     h('section', {class: 'card'}, search, h('div', {style: 'margin-top:12px'}, results),
