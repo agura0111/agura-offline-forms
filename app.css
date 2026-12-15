@@ -136,3 +136,19 @@ details.doc-text summary{cursor:pointer;color:var(--accent);font-weight:bold;min
 .info-sec>summary{cursor:pointer;font-weight:bold;font-size:19px;min-height:52px;display:flex;align-items:center}
 .info-sec h3{margin:18px 0 4px;font-size:17px}
 a.tel{color:var(--accent);font-weight:bold;text-decoration:underline}
+/* タブレットの大きい画面(2026-12-15): ホーム・お客様・情報は2列にして、一覧と操作を同時に見せる */
+.split>.card,.split .col>.card{margin:0 0 16px}
+@media (min-width:900px){
+  body[data-view=home] main,body[data-view=customer] main,body[data-view=info] main{max-width:1240px}
+  .split{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:20px;align-items:start}
+  body[data-view=customer] .split{grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr)}
+  body[data-view=home] .results{max-height:calc(100vh - 380px);min-height:160px;overflow:auto;padding-right:4px;-webkit-overflow-scrolling:touch}
+  body[data-view=home] .side button.wide{margin:0 0 12px}
+  .quick{position:sticky;top:12px}
+  .info-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+  .info-grid .info-sec{margin:0}
+  .info-grid .info-sec:nth-child(n+4){grid-column:1/-1}
+  body[data-view=home] h1,body[data-view=customer] h1,body[data-view=info] h1{font-size:28px}
+  button.big{min-height:76px}
+}
+.card>h2:first-child{margin-top:0}

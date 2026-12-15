@@ -8,7 +8,7 @@
  */
 'use strict';
 (() => {
-const APP_VERSION = '2026-12-15.10';
+const APP_VERSION = '2026-12-15.11';
 const ITER = 310000;
 const IDLE_LOCK_MS = 10 * 60 * 1000;
 // 長いパスコードで開いてから、この時間までは、お客様ごとのロックを暗証番号で開ける。過ぎたら長いパスコードに戻る
@@ -34,6 +34,7 @@ function h(tag, props, ...kids) {
 let view = '';
 function render(name, node) {
   view = name;
+  document.body.dataset.view = name;
   $app.replaceChildren(S.test ? testBanner() : '', node);
   window.scrollTo(0, 0);
 }
@@ -340,7 +341,7 @@ async function home(note) {
   S.customer = null; S.plan = null;
   const recs = await listRecords();
   const unsent = recs.filter(r => !r.meta.exported_at).length;
-  const results = h('div');
+  const results = h('div', {class: 'results'});
   const search = h('input', {type: 'search', placeholder: '氏名・ふりがな・電話番号で探す', autocomplete: 'off'});
   let shown = 50;
   const draw = () => {
@@ -370,15 +371,16 @@ async function home(note) {
         h('p', {class: 'sub', text: S.test ? 'お試し用の架空のお客様 ' + S.data.customers.length + '人（下の一覧から選べます）' : '名簿: ' + S.data.backup_generated + ' 時点のバックアップ／' + S.data.customers.length + '人'})),
       h('button', {text: 'ロック', onclick: lockScreen})),
     note ? h('p', {class: 'notice', text: '✓ ' + note}) : null,
+    h('div', {class: 'split'},
     h('section', {class: 'card'}, search, h('div', {style: 'margin-top:12px'}, results),
       h('button', {class: 'accent big wide', text: '＋ 新規のお客様（名簿にいない方）', onclick: newCustomerScreen})),
-    h('section', {class: 'card'},
+    h('section', {class: 'card side'},
       h('button', {class: 'wide', text: '記入した書類　' + recs.length + '件' + (unsent ? '（まだ送っていない ' + unsent + '件）' : ''), onclick: recordsScreen}),
       S.test ? null : h('button', {class: 'wide', text: '名簿・書類の形を新しくする（タブレット用データを読み込む）', onclick: updateDataScreen}),
       h('button', {class: 'wide', text: 'バックアップビューアーを開く（バックアップの中身を見る・タブレット用データを作る）', onclick: openViewer}),
       S.test ? null : h('button', {class: 'wide', text: '暗証番号を変える', onclick: () => pinSetupScreen(() => home('暗証番号を変えました。'), true)}),
       S.test ? null : h('button', {class: 'wide', text: '今日の作業を終える（長いパスコードでロック）', onclick: fullLock}),
-      S.test ? null : h('button', {class: 'wide', text: 'お試しモード（いまの書類の形と、架空のお客様で練習する）', onclick: () => startTest({interview: S.data.interview, counseling: S.data.counseling, consents: S.data.consents})})),
+      S.test ? null : h('button', {class: 'wide', text: 'お試しモード（いまの書類の形と、架空のお客様で練習する）', onclick: () => startTest({interview: S.data.interview, counseling: S.data.counseling, consents: S.data.consents})}))),
     h('p', {class: 'footer', text: (ready ? 'この端末はオフラインで使えます' : 'オフラインの準備ができていません。一度ネットにつながった状態で開き直してください') + '　／　版 ' + APP_VERSION})));
   setTimeout(() => search.focus(), 50);
 }
@@ -413,8 +415,9 @@ async function customerScreen(c) {
       h('div', {class: 'grow'}, h('h1', {text: (c.full_name || '(名前なし)') + ' 様'}),
         h('p', {class: 'sub', text: [c.full_name_kana, c.phone, c.last_visit ? '最終来店 ' + c.last_visit : (c.source === 'new' ? 'この端末で新規登録' : '')].filter(Boolean).join('　')})),
       h('button', {text: '戻る', onclick: home})),
-    S.data.profiles && S.data.profiles[c.id] ? h('section', {class: 'card'},
-      h('button', {class: 'wide', text: 'お客様の情報・予約履歴・過去の書類を見る（スタッフ用）', onclick: () => infoScreen(c)})) : null,
+    h('div', {class: 'split'},
+      quickInfo(c),
+      h('div', {class: 'col'},
     h('section', {class: 'card'},
       h('h2', {text: '記入する書類を選ぶ'}),
       h('button', {class: 'accent big wide', text: 'はじめての方：同意書 → インタビュー → カウンセリング（続けて記入）', onclick: () => plan(['consent', 'interview', 'counseling'])}),
@@ -422,7 +425,25 @@ async function customerScreen(c) {
       h('button', {class: 'big wide', text: 'インタビューシート', onclick: () => plan(['interview'])}),
       h('button', {class: 'big wide', text: 'カウンセリングシート', onclick: () => plan(['counseling'])})),
     mine.length ? h('section', {class: 'card'}, h('h2', {text: 'この端末で記入済み'}),
-      h('div', {class: 'rec-list'}, mine.map(r => recRow(r, false)))) : null));
+      h('div', {class: 'rec-list'}, mine.map(r => recRow(r, false)))) : null))));
+}
+
+/* お客様画面の左側: 電話・住所・次回/前回の予約を、押さずに見えるように(スタッフ用) */
+function quickInfo(c) {
+  const p = (S.data.profiles || {})[c.id];
+  const line = (k, v) => v ? h('div', {class: 'ans'}, h('div', {class: 'q-label', text: k}), h('div', {class: 'q-value'}, v)) : null;
+  const phone = c.phone ? h('a', {class: 'tel', href: 'tel:' + String(c.phone).replace(/[^0-9+]/g, ''), text: c.phone}) : null;
+  const basic = p ? Object.fromEntries(p.basic || []) : {};
+  const now = nowLocal().replace('T', ' ').slice(0, 16), live = v => !/キャンセル/.test(v.status);
+  const visits = p ? (p.visits || []).filter(live) : [];
+  const next = visits.filter(v => v.start > now).pop(), last = visits.find(v => v.start <= now);
+  const vtext = v => v ? v.start.slice(0, 10) + '　' + [v.menu, v.status].filter(Boolean).join('　') : '';
+  return h('section', {class: 'card quick'},
+    h('h2', {text: 'お客様の情報'}),
+    line('電話番号', phone), line('ご住所', basic['ご住所']), line('生年月日', basic['生年月日']),
+    line('次回のご予約', vtext(next)), line('前回のご来店', vtext(last) || (c.last_visit ? c.last_visit : '')),
+    line('メモ', basic['メモ'] ? h('span', {text: basic['メモ'], style: 'white-space:pre-wrap'}) : null),
+    p ? h('button', {class: 'wide center', text: '予約履歴・過去の書類をすべて見る', onclick: () => infoScreen(c)}) : h('p', {class: 'sub', text: c.source === 'new' ? 'この端末で新規に登録した方です。' : ''}));
 }
 
 /* スタッフ用: バックアップにある、このお客様の情報(お客様には見せない。お客様に渡す画面にはつながっていない) */
@@ -450,12 +471,13 @@ function infoScreen(c) {
     h('div', {class: 'top'},
       h('div', {class: 'grow'}, h('h1', {text: (c.full_name || '(名前なし)') + ' 様'}), h('p', {class: 'sub', text: 'バックアップ（' + S.data.backup_generated + ' 時点）の情報です。お客様には見せないでください。'})),
       h('button', {text: '戻る', onclick: () => customerScreen(c)})),
+    h('div', {class: 'info-grid'},
     sec('基本情報', basic.length ? basic : empty('登録された情報はありません。'), true),
     sec('予約・来店履歴（' + visits.length + '件）', visits.length ? visits.map(visitRow) : empty('予約の記録はありません。'), true),
     sec('カルテ（' + (p.kartes || []).length + '件）', (p.kartes || []).length ? p.kartes.map(k => h('div', {class: 'ans'}, h('div', {class: 'q-label', text: [k.date, k.menu, k.staff].filter(Boolean).join('　')}), h('div', {class: 'q-value', text: k.note, style: 'white-space:pre-wrap'}))) : empty('カルテはありません。')),
     sec('事前インタビュー（' + (p.interviews || []).length + '件）', (p.interviews || []).length ? p.interviews.map(x => h('div', null, h('h3', {text: x.title}), rows(x.rows))) : empty('記録はありません。')),
     sec('カウンセリングシート（' + (p.sheets || []).length + '件）', (p.sheets || []).length ? p.sheets.map(x => h('div', null, h('h3', {text: x.title}), rows(x.rows))) : empty('記録はありません。')),
-    sec('同意書（' + (p.consents || []).length + '件）', (p.consents || []).length ? p.consents.map(consentView) : empty('記録はありません。'))));
+    sec('同意書（' + (p.consents || []).length + '件）', (p.consents || []).length ? p.consents.map(consentView) : empty('記録はありません。')))));
 }
 
 /* スタッフが書類の種類を選んでから、お客様に渡す */
