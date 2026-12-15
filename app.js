@@ -8,7 +8,7 @@
  */
 'use strict';
 (() => {
-const APP_VERSION = '2026-12-15.11';
+const APP_VERSION = '2026-12-15.12';
 const ITER = 310000;
 const IDLE_LOCK_MS = 10 * 60 * 1000;
 // 長いパスコードで開いてから、この時間までは、お客様ごとのロックを暗証番号で開ける。過ぎたら長いパスコードに戻る
@@ -674,7 +674,7 @@ function optionList(raw) {
   }).filter(o => o.value !== '');
 }
 
-function fieldsForm({title, fields, prefill, initial, saveText, onSave, onCancel, note}) {
+function fieldsForm({title, fields, prefill, initial, saveText, onSave, onCancel, note, compact}) {
   const vals = {}, blocks = new Map(), prevMatch = new Map();
   let quiet = !!initial; // 修正で開いた直後は、連動の「自動で選ぶ・消す・案内を出す」を動かさない
   const isStaff = f => f.visibility_scope === 'staff' || f.submitted_by === 'staff';
@@ -690,11 +690,12 @@ function fieldsForm({title, fields, prefill, initial, saveText, onSave, onCancel
     const b = {f, wrap, req, reason, staff, chips: new Map()};
     blocks.set(key, b);
     if (type === 'info') {
+      if (compact) { wrap.hidden = true; return wrap; } // カウンセリングシートは項目だけ（解説は出さない）
       wrap.append(h('div', {class: 'info'}, f.label ? h('strong', {text: f.label}) : null, f.label ? h('br') : null, plain(f.help_text)));
       return wrap;
     }
     wrap.append(h('span', {class: 'label'}, f.label || key, req));
-    if (f.help_text) wrap.append(h('p', {class: 'help', text: plain(f.help_text)}));
+    if (f.help_text && !compact) wrap.append(h('p', {class: 'help', text: plain(f.help_text)}));
     if (type === 'body_diagram') {
       wrap.append(h('p', {class: 'help', text: 'オフラインでは人型図は使えません。気になる箇所は、ほかの欄にお書きください。'}));
       return wrap;
@@ -824,7 +825,7 @@ function interviewForm() {
 
 function counselingForm(sheet) {
   const fields = sheetFields(sheet);
-  fieldsForm({title: sheet.label, fields, prefill: null, saveText: '保存する',
+  fieldsForm({title: sheet.label, fields, prefill: null, saveText: '保存する', compact: true,
     onSave: payload => finishForm('counseling', {counseling: {sheet_type: sheet.type, sheet_label: sheet.label, schema_version: sheet.version,
       submitted_by: sheet.staff_only ? 'staff' : 'customer', fields, payload}})});
 }
@@ -918,7 +919,7 @@ function editRecord(entry) {
   }
   const fields = fieldsOf(r);
   if (!fields.length) { ask('この書類の項目の形が見つからないので、修正できません。', 'OK'); return; }
-  fieldsForm({title: formTitle(r) + '（修正）', fields, prefill: null, initial: d.payload || {}, saveText: '修正を保存', onCancel: back,
+  fieldsForm({title: formTitle(r) + '（修正）', fields, prefill: null, initial: d.payload || {}, saveText: '修正を保存', onCancel: back, compact: r.form === 'counseling',
     note: '前の内容が入っています。直すところを直して「修正を保存」を押してください。',
     onSave: async payload => { await updateRecord(entry, {[r.form]: {...d, fields, payload}}); saved(); }});
 }
