@@ -791,6 +791,61 @@ function buildCounselingSheets(precheck) {
   return sheets;
 }
 
+// ---- アプリ(スタッフ用)で見る、お客様ごとの情報。見出しは日本語に直した形で渡す ----
+function answerPairs(payload, fields) {
+  const rank = k => fields.get(k)?.sort ?? data.labels.shared.get(k)?.sort ?? 999;
+  return Object.keys(payload || {}).sort((a, b) => rank(a) - rank(b)).map(k => {
+    const field = fields.get(k) || data.labels.shared.get(k);
+    return [String(field?.label || FIXED_LABELS[k] || k), answerText(field, payload[k])];
+  }).filter(([, v]) => v !== '' && v !== null && v !== undefined);
+}
+
+function consentSummary(row) {
+  const snapshot = parseJson(row.document_snapshot), t = snapshot.template || {};
+  const list = v => Object.values(v || {}), order = c => Number(c.sort_order || 0);
+  const result = snapshot.extra_checks_result || {};
+  const addenda = list(t.addenda);
+  let checks = [];
+  for (const ad of addenda) for (const c of list(ad.extra_checks)) if (c.label) checks.push({label: c.label, sort: order(c), on: !!(result.addenda?.[ad.code] || {})[c.id]});
+  if (!checks.length) {
+    checks.push({label: t.consent_label || '私は、上記記載内容について説明を受け、理解し、施術を受けることに同意致します。', sort: Number(t.consent_label_sort_order ?? 10), on: Number(row.consent_checked ?? 1) > 0});
+    checks.push({label: t.future_label || 'また、次回以降も同意致します。', sort: Number(t.future_label_sort_order ?? 100), on: Number(row.future_checked) > 0});
+    for (const c of list(t.extra_checks)) if (c.label) checks.push({label: c.label, sort: order(c), on: !!(result.common || {})[c.id]});
+  }
+  const body = [];
+  for (const sec of list(t.sections)) body.push({title: String(sec.title || ''), text: String(sec.body || '')});
+  for (const ad of addenda) {
+    if (ad.title) body.push({title: '● ' + ad.title, text: ''});
+    for (const sec of list(ad.sections)) body.push({title: String(sec.title || ''), text: String(sec.body || '')});
+    if (!list(ad.sections).length && ad.body) body.push({title: '', text: String(ad.body)});
+  }
+  const sig = /^data:image\/(png|jpe?g);base64,/.test(snapshot.signature_image || '') ? snapshot.signature_image : '';
+  return {title: String(row.document_title || t.title || '同意書'), at: minute(row.agreed_at), name: String(row.agreed_name || ''), address: String(row.agreed_address || ''),
+    checks: checks.sort((a, b) => a.sort - b.sort).map(c => ({label: String(c.label), on: c.on})), body, signature: sig};
+}
+
+function buildProfiles(customerIds) {
+  const out = {}, tbl = name => data.tables.get(name) || [];
+  const by = name => { const m = new Map(); for (const r of tbl(name)) if (!r.deleted_at) { const a = m.get(r.customer_id) || []; a.push(r); m.set(r.customer_id, a); } return m; };
+  const resv = by('reservations'), iv = by('precheck_interviews'), cs = by('precheck_counseling_sheets'), cn = by('precheck_consents'), kt = by('customer_kartes');
+  const newest = (list, key) => (list || []).slice().sort((a, b) => String(b[key] || '').localeCompare(String(a[key] || '')));
+  for (const id of customerIds) {
+    const c = data.customers.get(id) || {};
+    out[Number(id)] = {
+      basic: [['お名前', c.full_name], ['ふりがな', c.full_name_kana], ['電話番号', c.phone], ['メール', c.email], ['生年月日', c.birth_date],
+        ['郵便番号', c.postal_code], ['ご住所', c.address], ['ご職業', c.occupation], ['メモ', c.notes]].filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => [k, String(v)]),
+      visits: newest(resv.get(id), 'reserved_start_at').map(r => ({start: minute(r.reserved_start_at), end: minute(r.reserved_end_at).slice(11), menu: String(r.menu_name || ''),
+        status: STATUS[r.status] || String(r.status || ''), notes: String(r.notes || '')})),
+      kartes: newest(kt.get(id), 'karte_date').map(r => ({date: day(r.karte_date), menu: String(r.menu_name || ''), staff: String(r.staff || ''), note: String(r.note || '')})),
+      interviews: newest(iv.get(id), 'submitted_at').map(r => ({title: '事前インタビュー　' + minute(r.submitted_at), rows: answerPairs(parseJson(r.payload_json), data.labels.interview)})),
+      sheets: newest(cs.get(id), 'submitted_at').map(r => { const sh = data.labels.sheets[r.sheet_type];
+        return {title: (SHEET_TYPES[r.sheet_type] || sh?.label || r.sheet_type) + '　' + minute(r.submitted_at), rows: answerPairs(parseJson(r.payload_json), sh?.fields || new Map())}; }),
+      consents: newest(cn.get(id), 'agreed_at').map(consentSummary),
+    };
+  }
+  return out;
+}
+
 function buildTabletData() {
   const precheck = data.precheck || {}, iv = precheck.interview || {};
   const lines = (v, d) => { const a = values(v).map(x => String(x).trim()).filter(Boolean); return a.length ? a : d; };
@@ -800,9 +855,10 @@ function buildTabletData() {
     const d = String(r.reserved_start_at || '').slice(0, 10);
     if (d > (lastVisit.get(r.customer_id) || '')) lastVisit.set(r.customer_id, d);
   }
-  const customers = [];
+  const customers = [], rawIds = [];
   for (const c of data.customers.values()) {
     if (c.deleted_at || String(c.is_test ?? '0') === '1') continue;
+    rawIds.push(c.id);
     customers.push({id: Number(c.id), full_name: c.full_name || '', full_name_kana: c.full_name_kana || '', phone: c.phone || '',
       gender: c.gender || '', birth_date: c.birth_date || '', postal_code: c.postal_code || '', address: c.address || '',
       occupation: c.occupation || '', last_visit: lastVisit.get(c.id) || ''});
@@ -827,6 +883,7 @@ function buildTabletData() {
       lead_sources: lines(iv.lead_sources, ['ご紹介','ホームページ','チラシ','看板・通りすがり','ホットペッパービューティー','Instagram','YouTube','Threads','その他']),
       treatments: lines(iv.treatments, ['リンパトリートメント','オイルトリートメント','フットトリートメント','筋膜リリース','ヘッドスパ','フェイシャル','もみほぐし','その他'])},
     counseling: buildCounselingSheets(precheck),
+    profiles: buildProfiles(rawIds),
     consents: [...consents.values()].sort((a, b) => b.last_used.localeCompare(a.last_used)),
   };
 }

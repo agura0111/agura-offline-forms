@@ -8,7 +8,7 @@
  */
 'use strict';
 (() => {
-const APP_VERSION = '2026-12-15.9';
+const APP_VERSION = '2026-12-15.10';
 const ITER = 310000;
 const IDLE_LOCK_MS = 10 * 60 * 1000;
 // 長いパスコードで開いてから、この時間までは、お客様ごとのロックを暗証番号で開ける。過ぎたら長いパスコードに戻る
@@ -413,6 +413,8 @@ async function customerScreen(c) {
       h('div', {class: 'grow'}, h('h1', {text: (c.full_name || '(名前なし)') + ' 様'}),
         h('p', {class: 'sub', text: [c.full_name_kana, c.phone, c.last_visit ? '最終来店 ' + c.last_visit : (c.source === 'new' ? 'この端末で新規登録' : '')].filter(Boolean).join('　')})),
       h('button', {text: '戻る', onclick: home})),
+    S.data.profiles && S.data.profiles[c.id] ? h('section', {class: 'card'},
+      h('button', {class: 'wide', text: 'お客様の情報・予約履歴・過去の書類を見る（スタッフ用）', onclick: () => infoScreen(c)})) : null,
     h('section', {class: 'card'},
       h('h2', {text: '記入する書類を選ぶ'}),
       h('button', {class: 'accent big wide', text: 'はじめての方：同意書 → インタビュー → カウンセリング（続けて記入）', onclick: () => plan(['consent', 'interview', 'counseling'])}),
@@ -421,6 +423,39 @@ async function customerScreen(c) {
       h('button', {class: 'big wide', text: 'カウンセリングシート', onclick: () => plan(['counseling'])})),
     mine.length ? h('section', {class: 'card'}, h('h2', {text: 'この端末で記入済み'}),
       h('div', {class: 'rec-list'}, mine.map(r => recRow(r, false)))) : null));
+}
+
+/* スタッフ用: バックアップにある、このお客様の情報(お客様には見せない。お客様に渡す画面にはつながっていない) */
+function infoScreen(c) {
+  const p = (S.data.profiles || {})[c.id] || {};
+  const rows = list => list.map(([k, v]) => h('div', {class: 'ans'}, h('div', {class: 'q-label', text: k}), h('div', {class: 'q-value', text: v})));
+  const sec = (title, kids, open) => h('details', {class: 'card info-sec', open: !!open}, h('summary', {text: title}), kids);
+  const empty = t => h('p', {class: 'sub', text: t});
+  const basic = (p.basic || []).map(([k, v]) => {
+    const val = k === '電話番号' && /[0-9]/.test(v) ? h('a', {class: 'tel', href: 'tel:' + v.replace(/[^0-9+]/g, ''), text: v}) : h('span', {text: v});
+    return h('div', {class: 'ans'}, h('div', {class: 'q-label', text: k}), h('div', {class: 'q-value'}, val));
+  });
+  const now = nowLocal().replace('T', ' ').slice(0, 16);
+  const visits = p.visits || [];
+  const visitRow = v => h('div', {class: 'ans'},
+    h('div', {class: 'q-label', text: v.start + (v.end ? '〜' + v.end : '') + (v.start > now ? '　（これから）' : '')}),
+    h('div', {class: 'q-value', text: [v.menu, v.status].filter(Boolean).join('　／　')}),
+    v.notes ? h('div', {class: 'sub', text: v.notes}) : null);
+  const consentView = x => h('details', {class: 'doc-text'}, h('summary', {text: x.title + '　' + x.at}),
+    x.body.map(b => h('div', null, b.title ? h('h3', {text: b.title}) : null, b.text ? h('p', {text: b.text, style: 'white-space:pre-wrap'}) : null)),
+    h('div', {class: 'consent-checks'}, x.checks.map(k => h('div', {class: 'chk ' + (k.on ? 'on' : 'off')}, h('span', {class: 'box', text: k.on ? '✓' : ''}), h('span', {text: k.label})))),
+    rows([['お名前', x.name], ['ご住所', x.address]].filter(([, v]) => v)),
+    x.signature ? h('img', {class: 'sig-img', src: x.signature, alt: '署名'}) : null);
+  render('info', h('div', null,
+    h('div', {class: 'top'},
+      h('div', {class: 'grow'}, h('h1', {text: (c.full_name || '(名前なし)') + ' 様'}), h('p', {class: 'sub', text: 'バックアップ（' + S.data.backup_generated + ' 時点）の情報です。お客様には見せないでください。'})),
+      h('button', {text: '戻る', onclick: () => customerScreen(c)})),
+    sec('基本情報', basic.length ? basic : empty('登録された情報はありません。'), true),
+    sec('予約・来店履歴（' + visits.length + '件）', visits.length ? visits.map(visitRow) : empty('予約の記録はありません。'), true),
+    sec('カルテ（' + (p.kartes || []).length + '件）', (p.kartes || []).length ? p.kartes.map(k => h('div', {class: 'ans'}, h('div', {class: 'q-label', text: [k.date, k.menu, k.staff].filter(Boolean).join('　')}), h('div', {class: 'q-value', text: k.note, style: 'white-space:pre-wrap'}))) : empty('カルテはありません。')),
+    sec('事前インタビュー（' + (p.interviews || []).length + '件）', (p.interviews || []).length ? p.interviews.map(x => h('div', null, h('h3', {text: x.title}), rows(x.rows))) : empty('記録はありません。')),
+    sec('カウンセリングシート（' + (p.sheets || []).length + '件）', (p.sheets || []).length ? p.sheets.map(x => h('div', null, h('h3', {text: x.title}), rows(x.rows))) : empty('記録はありません。')),
+    sec('同意書（' + (p.consents || []).length + '件）', (p.consents || []).length ? p.consents.map(consentView) : empty('記録はありません。'))));
 }
 
 /* スタッフが書類の種類を選んでから、お客様に渡す */
@@ -1059,7 +1094,7 @@ const expireCheck = () => { if (!S.test && S.key && S.unlockedAt && Date.now() -
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') expireCheck(); });
 setInterval(() => {
   expireCheck();
-  if (S.key && ['home', 'customer', 'records', 'detail', 'update', 'newcust', 'choose', 'thanks'].includes(view) && Date.now() - S.lastTouch > IDLE_LOCK_MS) lockScreen();
+  if (S.key && ['home', 'customer', 'records', 'detail', 'update', 'newcust', 'choose', 'thanks', 'info'].includes(view) && Date.now() - S.lastTouch > IDLE_LOCK_MS) lockScreen();
 }, 30000);
 
 start().catch(e => { $app.replaceChildren(h('p', {class: 'card narrow err', text: 'このブラウザでは動きません: ' + e.message})); });

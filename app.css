@@ -131,3 +131,8 @@ details.doc-text summary{cursor:pointer;color:var(--accent);font-weight:bold;min
 .keypad .key,.keypad .key-ok{font-size:28px;min-height:72px;border-radius:16px;text-align:center;padding:0}
 .keypad .key.fn{font-size:18px;color:var(--sub)}
 .keypad .key-ok{font-size:22px}
+
+.info-sec{padding:6px 18px}
+.info-sec>summary{cursor:pointer;font-weight:bold;font-size:19px;min-height:52px;display:flex;align-items:center}
+.info-sec h3{margin:18px 0 4px;font-size:17px}
+a.tel{color:var(--accent);font-weight:bold;text-decoration:underline}
