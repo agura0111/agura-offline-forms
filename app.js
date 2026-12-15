@@ -8,9 +8,12 @@
  */
 'use strict';
 (() => {
-const APP_VERSION = '2026-12-15.4';
+const APP_VERSION = '2026-12-15.5';
 const ITER = 310000;
 const IDLE_LOCK_MS = 10 * 60 * 1000;
+// 長いパスコードで開いてから、この時間までは、お客様ごとのロックを暗証番号で開ける。過ぎたら長いパスコードに戻る
+const SESSION_MS = 8 * 60 * 60 * 1000;
+const PIN_TRIES = 5, PIN_ITER = 100000;
 const FORM_NAMES = {consent: '同意書', interview: 'インタビューシート', counseling: 'カウンセリングシート'};
 const $app = document.getElementById('app');
 
@@ -130,7 +133,7 @@ const DB = {
   clear: () => S.test ? (MEM.clear(), Promise.resolve()) : realDB.clear(),
 };
 
-const S = {key: null, vault: null, data: null, newCustomers: [], customer: null, plan: null, test: false, lastTouch: Date.now()};
+const S = {key: null, vault: null, data: null, newCustomers: [], customer: null, plan: null, test: false, unlockedAt: 0, pinFails: 0, lastTouch: Date.now()};
 
 async function saveData(tablet) {
   await DB.put('data', await seal(S.key, tablet));
@@ -202,7 +205,8 @@ function setupScreen() {
       await DB.put('vault', S.vault);
       pass.value = '';
       await loadAll();
-      home();
+      S.unlockedAt = Date.now(); S.pinFails = 0;
+      pinSetupScreen(() => home());
     } catch (e) { msg.textContent = e.message; done(); }
   }});
   render('setup', h('section', {class: 'card narrow'},
@@ -216,8 +220,79 @@ function setupScreen() {
       h('button', {class: 'wide center', text: 'お試しモードで使ってみる', onclick: () => startTest(null)}))));
 }
 
+// お客様に渡したあとのロック。長いパスコードで開いた日の間(SESSION_MS)は、暗証番号で開ける
+const pinSession = () => !!(S.key && S.vault && S.vault.pin && Date.now() - S.unlockedAt < SESSION_MS);
 function lockScreen() {
   if (S.test) return testLockScreen();
+  if (pinSession()) return pinScreen();
+  fullLockScreen();
+}
+// 長いパスコードの画面。鍵をメモリから消す
+function fullLock() { S.unlockedAt = 0; fullLockScreen(); }
+async function afterUnlock() {
+  // スタッフがロックを開けたときに、控えのない書類を自動で保存する(ボタンを押した流れの中なので、ダウンロードが止められない)
+  let saved = 0;
+  try { saved = await autoBackup(); } catch (e) { /* 控えに失敗しても、書類は端末内に残っている */ }
+  home(saved ? '控えを ' + saved + '件、ダウンロードフォルダに保存しました（暗号化済み）。' : '');
+}
+
+/* 暗証番号の入力(数字のボタン) */
+function keypad({title, sub, onSubmit, extra}) {
+  let pin = '';
+  const dots = h('div', {class: 'pin-dots'}), msg = h('p', {class: 'err pin-msg'});
+  const draw = () => { dots.replaceChildren(...Array.from({length: 6}, (_, i) => h('span', {class: i < pin.length ? 'on' : (i < 4 ? '' : 'opt')}))); ok.disabled = pin.length < 4; };
+  const push = d => { if (pin.length < 6) { pin += d; msg.textContent = ''; draw(); } };
+  const ok = h('button', {class: 'primary key-ok', text: 'OK', onclick: async () => {
+    const value = pin; pin = ''; draw();
+    const res = await onSubmit(value);
+    if (res) { msg.textContent = res; dots.classList.remove('shake'); void dots.offsetWidth; dots.classList.add('shake'); }
+  }});
+  const keys = h('div', {class: 'keypad'},
+    ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(d => h('button', {class: 'key', text: d, onclick: () => push(d)})),
+    h('button', {class: 'key fn', text: '消す', onclick: () => { pin = pin.slice(0, -1); draw(); }}),
+    h('button', {class: 'key', text: '0', onclick: () => push('0')}), ok);
+  draw();
+  return h('section', {class: 'card narrow pin-card'}, h('h1', {text: title}), sub ? h('p', {class: 'sub', text: sub}) : null, dots, msg, keys, extra || null);
+}
+async function pinKey(pin, p) { return deriveKey('pin:' + pin, unb64(p.salt), p.iter); }
+function pinScreen() {
+  S.customer = null; S.plan = null;
+  render('pin', keypad({title: 'スタッフの暗証番号', sub: 'お客様の記入が終わりました。スタッフが暗証番号を入れてください。',
+    onSubmit: async pin => {
+      if (!pinSession()) { fullLock(); return ''; }
+      try { await unseal(await pinKey(pin, S.vault.pin), S.vault.pin.check); }
+      catch (e) {
+        S.pinFails++;
+        if (S.pinFails >= PIN_TRIES) { S.pinFails = 0; fullLock(); await ask('暗証番号を ' + PIN_TRIES + ' 回まちがえたので、長いパスコードで開いてください。', 'OK'); return ''; }
+        return '暗証番号がちがいます（あと ' + (PIN_TRIES - S.pinFails) + ' 回）';
+      }
+      S.pinFails = 0;
+      await afterUnlock();
+      return '';
+    },
+    extra: h('button', {class: 'ghost', text: '長いパスコードで開く', onclick: fullLock})}));
+}
+function pinSetupScreen(onDone, change) {
+  let first = '';
+  const step1 = () => render('pinset', keypad({title: change ? '新しい暗証番号を決める' : '暗証番号を決めてください',
+    sub: 'お客様が記入を終えたあと、この4〜6桁の数字でスタッフの画面を開きます。長いパスコードは、その日の最初だけ使います。',
+    onSubmit: async pin => { first = pin; step2(); return ''; },
+    extra: change ? h('button', {class: 'ghost', text: 'やめる', onclick: () => home()}) : null}));
+  const step2 = () => render('pinset', keypad({title: 'もう一度入れてください', sub: '確認のため、同じ番号をもう一度入れてください。',
+    onSubmit: async pin => {
+      if (pin !== first) { step1(); await ask('番号が一致しませんでした。最初から入れてください。', 'OK'); return ''; }
+      const salt = crypto.getRandomValues(new Uint8Array(16)), p = {salt: b64(salt), iter: PIN_ITER};
+      p.check = await seal(await pinKey(pin, p), {ok: true});
+      S.vault = {...S.vault, pin: p};
+      await DB.put('vault', S.vault);
+      onDone();
+      return '';
+    },
+    extra: h('button', {class: 'ghost', text: '最初から', onclick: step1})}));
+  step1();
+}
+
+function fullLockScreen() {
   S.key = null; S.data = null; S.newCustomers = []; S.customer = null; S.plan = null;
   const pass = h('input', {type: 'password', autocomplete: 'off'});
   const msg = h('p', {class: 'err'});
@@ -228,16 +303,15 @@ function lockScreen() {
       try { await unseal(key, S.vault.check); } catch (e) { throw new Error('パスコードが違います。'); }
       S.key = key;
       await loadAll();
-      // スタッフがロックを開けたときに、控えのない書類を自動で保存する(ボタンを押した流れの中なので、ダウンロードが止められない)
-      let saved = 0;
-      try { saved = await autoBackup(); } catch (e) { /* 控えに失敗しても、書類は端末内に残っている */ }
-      home(saved ? '控えを ' + saved + '件、ダウンロードフォルダに保存しました（暗号化済み）。' : '');
+      S.unlockedAt = Date.now(); S.pinFails = 0;
+      if (!S.vault.pin) return pinSetupScreen(afterUnlock);
+      await afterUnlock();
     } catch (e) { msg.textContent = e.message; pass.value = ''; done(); }
   }});
   pass.addEventListener('keydown', e => { if (e.key === 'Enter') go.click(); });
   render('lock', h('section', {class: 'card narrow'},
     h('h1', {text: 'あ蔵 書類（オフライン）'}),
-    h('p', {class: 'sub', text: 'スタッフ用のパスコードを入れてください。'}),
+    h('p', {class: 'sub', text: 'スタッフ用の長いパスコードを入れてください。その日の最初だけです。お客様ごとのロックは、暗証番号で開けます。'}),
     h('label', {class: 'field'}, h('span', {text: 'パスコード'}), pass),
     go, msg,
     h('button', {class: 'ghost', text: 'お試しモード（練習用・パスコードなし）', onclick: () => startTest(null)}),
@@ -289,6 +363,8 @@ async function home(note) {
     h('section', {class: 'card'},
       h('button', {class: 'wide', text: '記入した書類　' + recs.length + '件' + (unsent ? '（まだ送っていない ' + unsent + '件）' : ''), onclick: recordsScreen}),
       S.test ? null : h('button', {class: 'wide', text: '名簿・書類の形を新しくする（タブレット用データを読み込む）', onclick: updateDataScreen}),
+      S.test ? null : h('button', {class: 'wide', text: '暗証番号を変える', onclick: () => pinSetupScreen(() => home('暗証番号を変えました。'), true)}),
+      S.test ? null : h('button', {class: 'wide', text: '今日の作業を終える（長いパスコードでロック）', onclick: fullLock}),
       S.test ? null : h('button', {class: 'wide', text: 'お試しモード（いまの書類の形と、架空のお客様で練習する）', onclick: () => startTest({interview: S.data.interview, counseling: S.data.counseling, consents: S.data.consents})})),
     h('p', {class: 'footer', text: (ready ? 'この端末はオフラインで使えます' : 'オフラインの準備ができていません。一度ネットにつながった状態で開き直してください') + '　／　版 ' + APP_VERSION})));
   setTimeout(() => search.focus(), 50);
@@ -364,7 +440,8 @@ function handOver() {
     h('h1', {text: 'タブレットをお客様にお渡しください'}),
     h('p', {text: (S.customer.full_name || '') + ' 様　／　' + S.plan.forms.map(f => FORM_NAMES[f]).join(' → ')}),
     h('button', {class: 'primary big', text: 'はじめる', onclick: nextForm}),
-    h('p', null, h('button', {class: 'ghost', text: 'やめる', onclick: () => customerScreen(S.customer)}))));
+    // この画面ではもうお客様が持っていることがあるので、やめるときもロック(暗証番号)を通す
+    h('p', null, h('button', {class: 'ghost', text: 'やめる', onclick: async () => { if (await ask('記入をやめますか？', 'やめる', '続ける')) lockScreen(); }}))));
 }
 function nextForm() {
   const form = S.plan.forms[S.plan.index];
@@ -964,7 +1041,11 @@ function testLockScreen() {
 
 /* しばらく触らなければ、スタッフ画面はロックする(記入中の書類は除く) */
 document.addEventListener('pointerdown', () => { S.lastTouch = Date.now(); }, true);
+// 長いパスコードで開いてから時間がたったら、暗証番号では開けないようにする(アプリを裏に回していても)
+const expireCheck = () => { if (!S.test && S.key && S.unlockedAt && Date.now() - S.unlockedAt >= SESSION_MS && !['form', 'handover'].includes(view)) fullLock(); };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') expireCheck(); });
 setInterval(() => {
+  expireCheck();
   if (S.key && ['home', 'customer', 'records', 'detail', 'update', 'newcust', 'choose', 'thanks'].includes(view) && Date.now() - S.lastTouch > IDLE_LOCK_MS) lockScreen();
 }, 30000);
 

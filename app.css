@@ -118,3 +118,16 @@ details.doc-text summary{cursor:pointer;color:var(--accent);font-weight:bold;min
   button.result{flex-direction:column;align-items:flex-start;gap:4px}
   .legend{font-size:13px}
 }
+/* 暗証番号(2026-12-15) */
+.pin-card{text-align:center}
+.pin-dots{display:flex;justify-content:center;gap:14px;margin:22px 0 6px}
+.pin-dots span{width:18px;height:18px;border-radius:50%;border:2px solid var(--dark)}
+.pin-dots span.opt{border-style:dashed;border-color:var(--line)}
+.pin-dots span.on{background:var(--dark);border-color:var(--dark)}
+.pin-dots.shake{animation:shake .35s}
+@keyframes shake{25%{transform:translateX(-8px)}75%{transform:translateX(8px)}}
+.pin-msg{min-height:1.6em;margin:4px 0}
+.keypad{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;max-width:340px;margin:8px auto 16px}
+.keypad .key,.keypad .key-ok{font-size:28px;min-height:72px;border-radius:16px;text-align:center;padding:0}
+.keypad .key.fn{font-size:18px;color:var(--sub)}
+.keypad .key-ok{font-size:22px}
