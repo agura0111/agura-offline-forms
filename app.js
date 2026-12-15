@@ -8,7 +8,7 @@
  */
 'use strict';
 (() => {
-const APP_VERSION = '2026-12-15.8';
+const APP_VERSION = '2026-12-15.9';
 const ITER = 310000;
 const IDLE_LOCK_MS = 10 * 60 * 1000;
 // 長いパスコードで開いてから、この時間までは、お客様ごとのロックを暗証番号で開ける。過ぎたら長いパスコードに戻る
@@ -217,7 +217,10 @@ function setupScreen() {
     go, msg,
     h('div', {class: 'try-box'},
       h('p', {class: 'sub', text: '名簿がなくても、架空のお客様と見本の書類で、操作を試せます。'}),
-      h('button', {class: 'wide center', text: 'お試しモードで使ってみる', onclick: () => startTest(null)}))));
+      h('button', {class: 'wide center', text: 'お試しモードで使ってみる', onclick: () => startTest(null)})),
+    h('div', {class: 'try-box'},
+      h('p', {class: 'sub', text: 'タブレット用データは、パソコンのバックアップビューアーで作ります。'}),
+      h('button', {class: 'wide center', text: 'バックアップビューアーを開く', onclick: openViewer}))));
 }
 
 // お客様に渡したあとのロック。長いパスコードで開いた日の間(SESSION_MS)は、暗証番号で開ける
@@ -227,6 +230,7 @@ function lockScreen() {
   if (pinSession()) return pinScreen();
   fullLockScreen();
 }
+const openViewer = () => window.open('backup-viewer.html', '_blank', 'noopener');
 // 書類の途中でやめる・書き終えたとき。本番はロック(暗証番号)へ、お試しモードはそのままホームへ
 function backToStaff() { if (S.test) home(); else lockScreen(); }
 // 長いパスコードの画面。鍵をメモリから消す
@@ -371,7 +375,7 @@ async function home(note) {
     h('section', {class: 'card'},
       h('button', {class: 'wide', text: '記入した書類　' + recs.length + '件' + (unsent ? '（まだ送っていない ' + unsent + '件）' : ''), onclick: recordsScreen}),
       S.test ? null : h('button', {class: 'wide', text: '名簿・書類の形を新しくする（タブレット用データを読み込む）', onclick: updateDataScreen}),
-      S.test ? null : h('button', {class: 'wide', text: 'バックアップビューアーを開く（バックアップの中身を見る・タブレット用データを作る）', onclick: () => window.open('backup-viewer.html', '_blank', 'noopener')}),
+      h('button', {class: 'wide', text: 'バックアップビューアーを開く（バックアップの中身を見る・タブレット用データを作る）', onclick: openViewer}),
       S.test ? null : h('button', {class: 'wide', text: '暗証番号を変える', onclick: () => pinSetupScreen(() => home('暗証番号を変えました。'), true)}),
       S.test ? null : h('button', {class: 'wide', text: '今日の作業を終える（長いパスコードでロック）', onclick: fullLock}),
       S.test ? null : h('button', {class: 'wide', text: 'お試しモード（いまの書類の形と、架空のお客様で練習する）', onclick: () => startTest({interview: S.data.interview, counseling: S.data.counseling, consents: S.data.consents})})),
