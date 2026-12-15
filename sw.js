@@ -6,8 +6,8 @@
  *   respondWith には必ず Response を渡す(admin/touch-sw.js の事故の再発防止)。scope は /offline-forms/ だけ。
  */
 'use strict';
-const VERSION = 'agura-offline-forms-2026-12-15.6';
-const FILES = ['./', './index.html', './app.css', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
+const VERSION = 'agura-offline-forms-2026-12-15.8';
+const FILES = ['./', './index.html', './app.css', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './backup-viewer.html'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(VERSION).then(cache => cache.addAll(FILES)).then(() => self.skipWaiting()));

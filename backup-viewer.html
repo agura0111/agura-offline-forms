@@ -1,0 +1,965 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; frame-src blob:; object-src blob:; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>バックアップ閲覧（オフライン）</title>
+<style>
+body{font-family:"Yu Gothic UI",Meiryo,sans-serif;margin:0;padding:16px;background:#f7f5f1;color:#222}
+h1{font-size:18px;margin:0 0 8px}
+.box{background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px;margin-bottom:12px}
+label{display:inline-block;margin:4px 16px 4px 0}
+button,input{font:inherit;padding:6px 10px}
+button{cursor:pointer}
+table{border-collapse:collapse;width:100%;background:#fff;font-size:14px}
+th,td{border:1px solid #ddd;padding:6px 8px;text-align:left;vertical-align:top}
+th{background:#eee8dd;white-space:nowrap}
+tr.day td{background:#4a4238;color:#fff;font-weight:bold}
+td.memo{white-space:pre-wrap;word-break:break-word;font-size:12px}
+#stamp{background:#fff3cd;border-color:#e0c56e;font-weight:bold}
+#msg{color:#b00020;white-space:pre-wrap}
+[hidden]{display:none}
+nav button{margin:0 4px 8px 0}
+nav button.on{background:#4a4238;color:#fff}
+h2{font-size:16px;margin:18px 0 6px}
+.scroll{overflow:auto}
+.scroll td{max-width:420px;white-space:pre-wrap;word-break:break-word;font-size:12px}
+.files a{display:inline-block;margin:0 10px 8px 0;vertical-align:top}
+.files img,img.sig{max-width:180px;max-height:180px;border:1px solid #ccc;display:block}
+a.link{cursor:pointer;color:#0b5cad;text-decoration:underline}
+dl{margin:0 0 0 8px}dt{font-weight:bold;float:left;clear:left;margin-right:8px}dd{margin:0;overflow:hidden;white-space:pre-wrap}
+#sheet{display:none}
+body.preview #view,body.preview #open,body.preview>h1{display:none}
+body.preview{background:#777}
+body.preview #sheet{display:block}
+.bar{position:sticky;top:0;background:#333;color:#fff;padding:8px;margin:-16px -16px 16px;text-align:center}
+.paper{background:#fff;width:182mm;margin:0 auto;padding:14mm;box-shadow:0 2px 10px #0006;font-size:10.5pt;line-height:1.55}
+.paper h1{font-size:16pt;margin:0 0 2mm;border-bottom:2px solid #8a7446;padding-bottom:2mm}
+.paper h2{font-size:12.5pt;margin:6mm 0 2mm;background:#eee8dd;padding:1mm 3mm;break-after:avoid}
+.paper h3{font-size:11pt;margin:3mm 0 1mm;break-after:avoid}
+.paper p{margin:0 0 2mm;white-space:pre-wrap}
+.paper table{font-size:9.5pt;width:100%}
+.paper th{background:#f4f1ea}
+.paper .kv th{width:30%;white-space:normal}
+.paper td{white-space:pre-wrap;word-break:break-word}
+.paper tr,.paper .keep{break-inside:avoid}
+.paper .doc{break-before:page}
+.paper .meta{color:#555;font-size:9pt}
+.paper img.sig{max-width:70mm;max-height:35mm;border:0;border-bottom:1px solid #333}
+.paper img.photo{max-width:100%;max-height:120mm;display:block;margin:2mm 0;break-inside:avoid}
+@page{size:A4;margin:14mm}
+@media print{
+  body,body.preview{background:#fff;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .bar,nav,.box,#open,body>h1{display:none}
+  body.preview .paper{width:auto;margin:0;padding:0;box-shadow:none}
+  .paper .box{display:block}
+}
+</style>
+</head>
+<body>
+<h1>バックアップ閲覧（閲覧のみ・通信なし）</h1>
+
+<div class="box" id="open">
+  <label>① バックアップ（.agbk）<br><input type="file" id="archive" accept=".agbk"></label>
+  <label>② 復号鍵（.pem）<br><input type="file" id="key" accept=".pem"></label>
+  <button id="go">開く</button>
+  <div id="msg"></div>
+</div>
+
+<div id="view" hidden>
+  <div class="box" id="stamp"></div>
+  <nav>
+    <button data-tab="resv" class="on">予約</button>
+    <button data-tab="cust">顧客（カルテ・書類・写真）</button>
+    <button data-tab="tables">全データ</button>
+    <button data-tab="files">写真・PDF一覧</button>
+    <button data-tab="tablet">タブレット用に書き出す</button>
+    <button onclick="location.reload()">閉じる（消去）</button>
+  </nav>
+
+  <section id="tab-resv">
+    <div class="box">
+      <label>この日から <input type="date" id="from"></label>
+      <label>名前・かな・電話で検索 <input type="search" id="q" placeholder="全期間から探します"></label>
+      <label><input type="checkbox" id="all"> キャンセル等も表示</label>
+      <label>印刷する期間 <select id="days"><option value="1">この日だけ</option><option value="7" selected>1週間</option><option value="31">1か月</option></select></label>
+      <button id="printResv">予約表を印刷</button>
+    </div>
+    <table>
+      <thead><tr><th>時刻</th><th>お名前</th><th>電話</th><th>メニュー</th><th>状態</th><th>メモ</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
+
+  <section id="tab-cust" hidden>
+    <div class="box"><label>名前・かな・電話 <input type="search" id="cq"></label></div>
+    <div id="clist"></div>
+    <div id="detail"></div>
+  </section>
+
+  <section id="tab-tables" hidden>
+    <div class="box">
+      <label>表 <select id="tsel"></select></label>
+      <label>この表の中を検索 <input type="search" id="tq"></label>
+      <button id="prev">前へ</button> <button id="next">次へ</button> <span id="tinfo"></span>
+    </div>
+    <div class="scroll" id="tbody"></div>
+  </section>
+
+  <section id="tab-tablet" hidden>
+    <div class="box">
+      <p>オフラインの書類アプリ（Androidタブレット）に入れるファイルを作ります。中身は、お客様の名簿（氏名・ふりがな・電話・性別・生年月日・住所・最終来店日）と、同意書・インタビュー・カウンセリングシートの形です。ファイルはパスコードで暗号化されます。</p>
+      <label>カウンセリングシートの形（任意）<br><input type="file" id="tsheets" accept=".json,application/json"></label>
+      <p class="hint">管理画面の設定から書き出した「agura-precheck-templates-counseling_sheets-….json」を選ぶと、マタニティ用などの追加シートも含めて、その内容で書き出します。選ばなければ、バックアップの中の設定を使います。</p>
+      <div id="tsheetsmsg"></div>
+      <label>パスコード（6文字以上）<br><input type="password" id="tpass" autocomplete="new-password"></label>
+      <label>もう一度<br><input type="password" id="tpass2" autocomplete="new-password"></label>
+      <button id="texport">書き出す</button>
+      <div id="tmsg"></div>
+    </div>
+  </section>
+
+  <section id="tab-files" hidden>
+    <div class="box">ファイル名をクリックすると別のタブで開きます。</div>
+    <div id="flist"></div>
+  </section>
+</div>
+
+<div id="sheet"></div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+let data = null;
+
+async function gunzip(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+// 秘密の鍵・トークンが入る設定ファイルは読み込まない
+const SECRET = ['.env', 'api/google-contacts-config.json', 'storage/privacy/config.json'];
+
+// AGURA-BACKUP-1 を最後まで復号する(平文はメモリ上だけ)
+async function decryptSql(buffer, pem) {
+  const bytes = new Uint8Array(buffer), view = new DataView(buffer), utf8 = new TextDecoder();
+  if (utf8.decode(bytes.subarray(0, 6)) !== 'AGBK1\n') throw new Error('このファイルはバックアップ(.agbk)ではありません。');
+  const headerLength = view.getUint32(6);
+  const header = bytes.subarray(10, 10 + headerLength);
+  const meta = JSON.parse(utf8.decode(header));
+
+  let key;
+  try {
+    const der = Uint8Array.from(atob(pem.replace(/-----[^-]+-----|\s/g, '')), c => c.charCodeAt(0));
+    const privateKey = await crypto.subtle.importKey('pkcs8', der, {name: 'RSA-OAEP', hash: 'SHA-1'}, false, ['decrypt']);
+    const wrapped = Uint8Array.from(atob(meta.wrapped_key), c => c.charCodeAt(0));
+    const raw = await crypto.subtle.decrypt({name: 'RSA-OAEP'}, privateKey, wrapped);
+    key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+  } catch (e) {
+    throw new Error('この鍵では開けません。バックアップを作った時の復号鍵か確認してください。');
+  }
+
+  const headerHash = new Uint8Array(await crypto.subtle.digest('SHA-256', header));
+  const decoder = new TextDecoder('utf-8');
+  let pos = 10 + headerLength, sequence = 0, entry = '', sql = '', done = false;
+  const files = new Map();
+  for (;;) {
+    if (pos + 37 > bytes.length) throw new Error('ファイルが途中で切れています。ダウンロードし直してください。');
+    const prefix = bytes.subarray(pos, pos + 9);
+    const seq = view.getUint32(pos), type = view.getUint8(pos + 4), length = view.getUint32(pos + 5);
+    const iv = bytes.subarray(pos + 9, pos + 21);
+    const tag = bytes.subarray(pos + 21, pos + 37);
+    const end = pos + 37 + length;
+    if (seq !== sequence++ || end > bytes.length) throw new Error('ファイルが壊れているか、途中で切れています。');
+    const sealed = new Uint8Array(length + 16);
+    sealed.set(bytes.subarray(pos + 37, end)); sealed.set(tag, length);
+    const aad = new Uint8Array(41);
+    aad.set(headerHash); aad.set(prefix, 32);
+    const plain = await gunzip(await crypto.subtle.decrypt({name: 'AES-GCM', iv, additionalData: aad}, key, sealed));
+    pos = end;
+    if (type === 1) {
+      entry = utf8.decode(plain);
+      if (entry !== 'db.sql' && !SECRET.includes(entry)) files.set(entry, []);
+    } else if (type === 2) {
+      if (entry === 'db.sql') sql += decoder.decode(plain, {stream: true});
+      else if (files.has(entry)) files.get(entry).push(plain);
+    } else {
+      done = true;
+      break;
+    }
+    if (sequence % 20 === 0) $('msg').textContent = '開いています… ' + Math.round(pos / bytes.length * 100) + '%';
+  }
+  if (!done) throw new Error('ファイルが途中で切れています。');
+  let precheck = {};
+  if (files.has('api/settings.php')) {
+    try {
+      const text = await new Blob(files.get('api/settings.php')).text();
+      precheck = parsePhpSettings(text).precheck || {};   // 項目名の部分だけ残す(APIキー等は捨てる)
+    } catch (e) { /* 読めなければ項目名は英字のまま */ }
+    files.delete('api/settings.php');
+  }
+  return {sql: sql + decoder.decode(), files, precheck};
+}
+
+const ESCAPES = {n: '\n', r: '\r', t: '\t', 0: '\0', Z: '\x1a', b: '\b'};
+
+function hexText(token) {
+  const hex = token.slice(2), out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);
+  return new TextDecoder().decode(out);
+}
+
+// backup-lib.php が書き出す INSERT 文だけを読む
+function readTables(sql) {
+  const tables = new Map();
+  for (const m of sql.matchAll(/^-- Table: `([^`\n]+)`$/gm)) tables.set(m[1], []);
+  const head = /^INSERT INTO `([^`\n]+)` \(([^\n]*)\) VALUES\n/gm;
+  let match;
+  while ((match = head.exec(sql))) {
+    if (!tables.has(match[1])) tables.set(match[1], []);
+    const rows = tables.get(match[1]);
+    const columns = match[2].split(', ').map(c => c.replace(/`/g, ''));
+    let i = head.lastIndex;
+    while (i < sql.length && sql[i] !== ';') {
+      if (sql[i] !== '(') { i++; continue; }
+      i++;
+      const row = {};
+      for (let col = 0; col < columns.length; col++) {
+        let value;
+        if (sql[i] === "'") {
+          value = ''; i++;
+          let from = i;
+          while (i < sql.length) {
+            const c = sql[i];
+            if (c === '\\') {
+              const next = sql[i + 1];
+              value += sql.slice(from, i) + (next in ESCAPES ? ESCAPES[next] : next);
+              i += 2; from = i;
+            } else if (c === "'" && sql[i + 1] === "'") {
+              value += sql.slice(from, i + 1); i += 2; from = i;
+            } else if (c === "'") break;
+            else i++;
+          }
+          value += sql.slice(from, i); i++;
+        } else {
+          let j = i;
+          while (j < sql.length && sql[j] !== ',' && sql[j] !== ')') j++;
+          const token = sql.slice(i, j); i = j;
+          value = token === 'NULL' ? null : token.startsWith('0x') ? hexText(token) : token;
+        }
+        row[columns[col]] = value;
+        i++;                              // , か )
+      }
+      rows.push(row);
+    }
+    head.lastIndex = i;
+  }
+  return tables;
+}
+
+const STATUS = {pending: '仮予約', confirmed: '確定', completed: '完了', done: '完了', visited: '来店', cancelled: 'キャンセル', canceled: 'キャンセル', no_show: '無断キャンセル'};
+const normalize = s => String(s || '').normalize('NFKC').replace(/[\s\-ー－]/g, '').replace(/[ァ-ン]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60)).toLowerCase();
+
+function cell(tr, text, className) {
+  const td = document.createElement('td');
+  td.textContent = text || '';
+  if (className) td.className = className;
+  tr.appendChild(td);
+}
+
+function render() {
+  const body = $('rows');
+  body.textContent = '';
+  const query = normalize($('q').value), from = $('from').value, all = $('all').checked;
+  let list = data.reservations.filter(r => !r.deleted_at && (all || !/cancel|no_show|rejected/.test(r.status || '')));
+  if (query) {
+    list = list.filter(r => {
+      const c = data.customers.get(r.customer_id) || {};
+      return [c.full_name, c.full_name_kana, c.phone].some(v => normalize(v).includes(query));
+    });
+  } else {
+    list = list.filter(r => String(r.reserved_start_at || '') >= from);
+  }
+  list.sort((a, b) => String(a.reserved_start_at).localeCompare(String(b.reserved_start_at)));
+  if (query) list.reverse();
+
+  let day = '';
+  for (const r of list.slice(0, 500)) {
+    const c = data.customers.get(r.customer_id) || {};
+    const start = String(r.reserved_start_at || '');
+    if (start.slice(0, 10) !== day) {
+      day = start.slice(0, 10);
+      const tr = document.createElement('tr'); tr.className = 'day';
+      const week = '日月火水木金土'[new Date(day + 'T00:00:00').getDay()] || '';
+      cell(tr, day + '（' + week + '）');
+      tr.firstChild.colSpan = 6;
+      body.appendChild(tr);
+    }
+    const tr = document.createElement('tr');
+    cell(tr, start.slice(11, 16) + (r.reserved_end_at ? '〜' + String(r.reserved_end_at).slice(11, 16) : ''));
+    cell(tr, [c.full_name, c.full_name_kana].filter(Boolean).join('\n'), 'memo');
+    cell(tr, c.phone);
+    cell(tr, r.menu_name);
+    cell(tr, STATUS[r.status] || r.status);
+    cell(tr, [r.notes, c.notes].filter(Boolean).join('\n――\n'), 'memo');
+    body.appendChild(tr);
+  }
+  if (!body.firstChild) {
+    const tr = document.createElement('tr');
+    cell(tr, '該当する予約はありません。');
+    tr.firstChild.colSpan = 6;
+    body.appendChild(tr);
+  }
+}
+
+const NAMES = {reservations: '予約', customers: '顧客', customer_kartes: 'カルテ', customer_photos: '写真', sheet_scans: '紙のシート(スキャン)',
+  precheck_counseling_sheets: 'カウンセリングシート', precheck_consents: '同意書', precheck_interviews: '事前インタビュー',
+  customer_guardian_consents: '保護者同意', customer_passes: '回数券', survey_responses: 'アンケート回答', expenses: '経費'};
+const label = t => NAMES[t] ? NAMES[t] + '（' + t + '）' : t;
+const MIME = {pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif'};
+const urls = new Map();
+
+function el(tag, text, parent) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = text;
+  if (parent) parent.appendChild(node);
+  return node;
+}
+
+function fileUrl(path) {
+  if (!urls.has(path)) {
+    const type = MIME[path.split('.').pop().toLowerCase()] || 'text/plain';
+    urls.set(path, URL.createObjectURL(new Blob(data.files.get(path), {type})));
+  }
+  return urls.get(path);
+}
+
+function fileLink(path, parent) {
+  const a = el('a', null, parent);
+  a.href = fileUrl(path); a.target = '_blank'; a.rel = 'noopener';
+  if (/\.(jpe?g|png|webp|gif)$/i.test(path)) { const img = el('img', null, a); img.src = a.href; img.loading = 'lazy'; img.alt = ''; }
+  el('span', path.split('/').pop(), a);
+  return a;
+}
+
+// JSON はそのまま読みにくいので、項目: 値 の形にほどく。署名などの画像は画像で出す
+function showValue(value, parent) {
+  if (typeof value === 'string' && /^\s*[\[{]/.test(value)) {
+    try { value = JSON.parse(value); } catch (e) { /* 文字のまま */ }
+  }
+  if (value && typeof value === 'object') {
+    const dl = el('dl', null, parent);
+    for (const [k, v] of Object.entries(value)) {
+      if (v === null || v === '') continue;
+      el('dt', k, dl);
+      showValue(v, el('dd', null, dl));
+    }
+  } else if (typeof value === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(value)) {
+    const img = el('img', null, parent); img.src = value; img.className = 'sig';
+  } else {
+    parent.appendChild(document.createTextNode(String(value)));
+  }
+}
+
+function filesOfRow(table, row) {
+  const found = new Set();
+  for (const value of Object.values(row)) {
+    if (typeof value !== 'string' || !/\.(pdf|jpe?g|png|webp|gif|heic)$/i.test(value)) continue;
+    const name = value.split('/').pop();
+    for (const path of data.files.keys()) if (path === value || path.endsWith('/' + value) || path.split('/').pop() === name) found.add(path);
+  }
+  const type = {precheck_counseling_sheets: 'counseling', precheck_consents: 'consent'}[table];
+  if (type) {
+    const pattern = new RegExp('^storage/pdf/' + type + '/' + type + '_\\d*_' + row.id + '_\\d+\\.pdf$');
+    for (const path of data.files.keys()) if (pattern.test(path)) found.add(path);
+  }
+  return found;
+}
+
+function showCustomers() {
+  const query = normalize($('cq').value), box = $('clist');
+  box.textContent = ''; $('detail').textContent = '';
+  const list = [...data.customers.values()]
+    .filter(c => !query || [c.full_name, c.full_name_kana, c.phone].some(v => normalize(v).includes(query)))
+    .sort((a, b) => String(a.full_name_kana || a.full_name || '').localeCompare(String(b.full_name_kana || b.full_name || ''), 'ja'));
+  for (const c of list.slice(0, 100)) {
+    const line = el('div', null, box);
+    const a = el('a', [c.full_name || '(名前なし)', c.full_name_kana, c.phone].filter(Boolean).join('　') + (c.deleted_at ? '　［削除済み］' : ''), line);
+    a.className = 'link'; a.onclick = () => showDetail(c);
+  }
+  if (list.length > 100) el('p', 'ほか ' + (list.length - 100) + ' 人。名前や電話で絞り込んでください。', box);
+}
+
+function showDetail(customer) {
+  $('clist').textContent = '';
+  const box = $('detail'); box.textContent = '';
+  const back = el('button', '← 一覧へ戻る', box); back.onclick = showCustomers;
+  el('h2', customer.full_name || '(名前なし)', box);
+  const tools = el('div', null, box); tools.className = 'box';
+  const boxes = PARTS.map(([key, name, on]) => {
+    const l = el('label', null, tools), input = el('input', null, l);
+    input.type = 'checkbox'; input.checked = on; input.value = key;
+    l.appendChild(document.createTextNode(name));
+    return input;
+  });
+  el('button', 'この人の書類をまとめて印刷', tools).onclick = () => printCustomer(customer, new Set(boxes.filter(b => b.checked).map(b => b.value)));
+  showValue(customer, el('div', null, box));
+  const order = ['precheck_counseling_sheets', 'precheck_interviews', 'precheck_consents', 'sheet_scans', 'customer_kartes', 'customer_photos', 'reservations'];
+  const rank = t => order.indexOf(t) < 0 ? order.length : order.indexOf(t);
+  for (const table of [...data.tables.keys()].sort((a, b) => rank(a) - rank(b))) {
+    const rows = data.tables.get(table).filter(r => r.customer_id === customer.id);
+    if (!rows.length) continue;
+    const section = el('details', null, box);
+    section.open = rank(table) < order.length - 1;
+    el('summary', label(table) + '　' + rows.length + '件', section);
+    for (const row of rows.slice().reverse()) {
+      const card = el('div', null, section); card.className = 'box';
+      const files = el('div', null, card); files.className = 'files';
+      for (const path of filesOfRow(table, row)) fileLink(path, files);
+      showValue(row, card);
+    }
+  }
+  window.scrollTo(0, 0);
+}
+
+// var_export() が書いた $settings = array (...); を読む
+function parsePhpSettings(text) {
+  let i = text.indexOf('$settings = ');
+  if (i < 0) return {};
+  i += 12;
+  const space = () => { while (/\s/.test(text[i])) i++; };
+  const str = () => {
+    const quote = text[i++]; let out = '';
+    while (i < text.length && text[i] !== quote) {
+      if (text[i] === '\\' && (text[i + 1] === '\\' || text[i + 1] === quote)) i++;
+      out += text[i++];
+    }
+    i++;
+    return out;
+  };
+  const value = () => {
+    space();
+    if (text[i] === "'" || text[i] === '"') {
+      let out = str();
+      for (space(); text[i] === '.'; space()) { i++; space(); out += str(); }
+      return out;
+    }
+    if (text.startsWith('array', i)) {
+      i += 5; space(); i++;
+      const out = {};
+      for (space(); i < text.length && text[i] !== ')'; space()) {
+        const key = value(); space(); i += 2;   // =>
+        out[key] = value(); space();
+        if (text[i] === ',') i++;
+      }
+      i++;
+      return out;
+    }
+    const token = /^[^,)\s;]+/.exec(text.slice(i))[0]; i += token.length;
+    return token === 'true' ? true : token === 'false' ? false : token === 'NULL' ? null : Number(token);
+  };
+  return value();
+}
+
+const FIXED_LABELS = {
+  referrer_name: '紹介者名', choose_reason: '当サロンをお選びいただいた理由', lead_sources: '当店を知ったきっかけ', lead_other: 'その他のきっかけ',
+  salon_experience: 'リラクゼーション・エステサロン等の経験', experience_frequency_count: '頻度 回数', experience_frequency_unit: '頻度 単位',
+  allergy_status: 'アレルギー', allergy_detail: 'アレルギー詳細', medical_history_status: '持病', medical_history_detail: '持病詳細',
+  hospital_visit_status: '通院中', hospital_visit_detail: '通院中詳細', full_name: 'お名前', full_name_kana: 'ふりがな', birth_date: '生年月日',
+  phone: '電話番号', postal_code: '郵便番号', address: 'ご住所', occupation: 'ご職業', experienced_treatments: 'これまで受けたことのある施術',
+  experienced_treatments_other: '施術経験 その他', concerns: 'ご要望やご不安なこと',
+  today_condition: '本日の体調', concern_areas: '気になる箇所', concern_areas_other: '気になる箇所 その他', pain_level: '痛み・こりの程度',
+  pressure_preference: '圧の好み', avoid_areas: '触れてほしくない箇所', current_medication: '現在の服薬', sleep_quality: '最近の睡眠',
+  exercise_habit: '運動習慣', staff_request: '施術者へのご要望', staff_notes: '【店側メモ】施術者所見', menstrual_status: '生理中ですか', cold_sensitivity: '冷え性',
+  after_taikan: '今のお身体の感じ', after_taikan_memo: '体感メモ', after_tsuyosa: '強さや触れ方', after_tsuyosa_memo: '強さ・触れ方メモ',
+  after_taisei: '体勢や室温・香り', after_taisei_memo: '環境メモ', after_koe: '施術中の声かけ量', after_koe_memo: '声かけメモ',
+  after_menu_dry: 'ドライケアについて', after_menu_lymph: 'オイルトリートメントについて', after_menu_soft: 'ソフトタッチについて',
+  after_menu_maternity: 'マタニティ施術について', after_menu_maternity_memo: '体調メモ（マタニティ）', after_menu_consult: 'メニューについて',
+  after_menu_consult_next: '次回メニュー候補', after_moshiokuri: '次回への申し送り', after_juuten_bui: '重点部位', after_hikaeme_bui: '控えめにする部位',
+  after_sakeru_bui: '避ける部位', after_moshiokuri_memo: '申し送りメモ・総合', after_jikai_yotei: '次回のご来店目安',
+};
+const VALUE_JA = {none: 'なし', yes: 'はい', no: 'いいえ', have: 'あり', has: 'あり', exists: 'あり', true: 'はい', false: 'いいえ', good: '良好', normal: '普通', poor: '不調', bad: '不調',
+  mild: '軽い', moderate: '中程度', severe: '強い', strong: '強め', medium: '普通', weak: '弱め', soft: '弱め', hard: '強め', female: '女性', male: '男性', other: 'その他', unknown: '不明',
+  pregnant: '妊娠中', nursing: '授乳中', day: '日', week: '週', month: '月', year: '年', daily: '毎日', weekly: '毎週', monthly: '毎月', yearly: '毎年',
+  '2w': '2週間前後', '3w': '3週間前後', '4w': '4週間前後', fujo: '不定期', mitei: '未定'};
+const SHEET_TYPES = {male: '男性', female_dry: '女性ドライ', female_lymph: '女性リンパ', female_softtouch: '女性ソフトタッチ', female_soft: '女性ソフトタッチ', after_counseling: 'アフターカウンセリング'};
+
+// シートの種類ごとの項目定義(項目名・並び順・選択肢の表示名)
+function buildLabels(precheck) {
+  const toMap = fields => {
+    const map = new Map();
+    for (const f of Object.values(fields || {})) {
+      if (!f || !f.key) continue;
+      const options = {};
+      for (const o of Object.values(f.options || {})) {
+        if (typeof o !== 'object') options[o] = o;
+        else if (o && 'value' in o) options[o.value] = o.label ?? o.value;
+        else if (o && 1 in o) options[o[0]] = o[1];
+      }
+      map.set(f.key, {label: f.label, sort: Number(f.sort ?? 900), options, free: /^(text|textarea|number|date|tel|email)$/.test(f.type)});
+    }
+    return map;
+  };
+  const sheets = {}, shared = new Map();
+  for (const [type, sheet] of Object.entries(precheck.counseling_sheets || {})) {
+    sheets[type] = {label: sheet && sheet.label, fields: toMap(sheet && sheet.fields)};
+    for (const [k, v] of sheets[type].fields) if (!shared.has(k)) shared.set(k, v);
+  }
+  return {sheets, shared, interview: toMap(precheck.interview && precheck.interview.fields)};
+}
+
+function parseJson(text) {
+  try { const v = JSON.parse(text); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; }
+}
+
+function answerText(field, value) {
+  if (value && typeof value === 'object') return Object.values(value).map(v => answerText(field, v)).filter(Boolean).join(' / ');
+  const text = String(value ?? '');
+  if (field && field.options && text in field.options) return field.options[text];
+  if (field && field.free) return text;
+  return VALUE_JA[text.toLowerCase()] ?? text;
+}
+
+function kvTable(pairs, parent) {
+  const table = el('table', null, parent); table.className = 'kv';
+  for (const [name, value] of pairs) {
+    if (value === null || value === undefined || value === '') continue;
+    const tr = el('tr', null, table);
+    el('th', name, tr); el('td', value, tr);
+  }
+  return table;
+}
+
+// 入力内容を、定義の並び順・日本語の見出しで表にする(未入力の項目は省く)
+function answers(payload, fields, parent) {
+  const rank = k => fields.get(k)?.sort ?? data.labels.shared.get(k)?.sort ?? 999;
+  const pairs = Object.keys(payload).sort((a, b) => rank(a) - rank(b)).map(k => {
+    const field = fields.get(k) || data.labels.shared.get(k);
+    return [field?.label || FIXED_LABELS[k] || k, answerText(field, payload[k])];
+  });
+  kvTable(pairs, parent);
+}
+
+function image(src, className, parent) {
+  const img = el('img', null, parent);
+  img.src = src; img.className = className; img.alt = '';
+  return img;
+}
+
+const day = v => String(v || '').slice(0, 10);
+const minute = v => String(v || '').slice(0, 16);
+
+function consentDoc(row, parent) {
+  const snapshot = parseJson(row.document_snapshot), template = snapshot.template || {};
+  const list = v => Object.values(v || {});
+  el('h3', (row.document_title || template.title || '同意書') + '（同意日時 ' + minute(row.agreed_at) + '）', parent);
+  const sections = items => {
+    for (const sec of list(items)) {
+      if (sec.title) el('h3', sec.title, parent);
+      if (sec.body) el('p', sec.body, parent);
+    }
+  };
+  sections(template.sections);
+  const addenda = list(template.addenda);
+  if (addenda.length) el('h3', '【追加同意事項】', parent);
+  for (const ad of addenda) {
+    if (ad.title) el('h3', '● ' + ad.title, parent);
+    if (list(ad.sections).length) sections(ad.sections); else if (ad.body) el('p', ad.body, parent);
+  }
+  for (const line of list(template.footer)) el('p', line, parent).style.textAlign = 'right';
+
+  // 本番のPDFと同じ選び方: 追加同意に確認項目があればそれだけ、無ければ共通の項目
+  const result = snapshot.extra_checks_result || {};
+  const order = c => Number(c.sort_order || 0);
+  let checks = [];
+  for (const ad of addenda) for (const c of list(ad.extra_checks)) {
+    if (c.label) checks.push({label: c.label, sort: order(c), on: !!(result.addenda?.[ad.code] || {})[c.id]});
+  }
+  if (!checks.length) {
+    checks.push({label: template.consent_label || '私は、上記記載内容について説明を受け、理解し、施術を受けることに同意致します。', sort: Number(template.consent_label_sort_order ?? 10), on: Number(row.agreed_checked) > 0});
+    checks.push({label: template.future_label || 'また、次回以降も同意致します。', sort: Number(template.future_label_sort_order ?? 100), on: Number(row.future_checked) > 0});
+    for (const c of list(template.extra_checks)) if (c.label) checks.push({label: c.label, sort: order(c), on: !!(result.common || {})[c.id]});
+  }
+  const box = el('div', null, parent); box.className = 'keep';
+  el('h3', '【ご同意内容】', box);
+  for (const c of checks.sort((a, b) => a.sort - b.sort)) el('p', (c.on ? '【■】同意　' : '【□】未同意　') + c.label, box);
+  const postal = snapshot.customer?.postal_code;
+  kvTable([['氏名', row.agreed_name], ['住所', (postal ? '〒' + postal + '　' : '') + (row.agreed_address || '')]], box);
+  if (/^data:image\/(png|jpe?g);base64,/.test(snapshot.signature_image || '')) {
+    el('p', '署名', box);
+    image(snapshot.signature_image, 'sig', box);
+  }
+}
+
+function openPreview() {
+  const box = $('sheet'); box.textContent = '';
+  const bar = el('div', null, box); bar.className = 'bar';
+  const print = el('button', '印刷する（PDFに保存もできます）', bar);
+  print.onclick = async () => {
+    await Promise.all([...box.querySelectorAll('img')].map(i => i.decode().catch(() => {})));
+    window.print();
+  };
+  el('span', '　', bar);
+  el('button', '戻る', bar).onclick = () => { document.body.classList.remove('preview'); box.textContent = ''; window.scrollTo(0, 0); };
+  document.body.classList.add('preview');
+  window.scrollTo(0, 0);
+  const paper = el('div', null, box); paper.className = 'paper';
+  return paper;
+}
+
+function printReservations() {
+  const from = $('from').value, days = Number($('days').value);
+  const last = new Date(from + 'T00:00:00Z'); last.setUTCDate(last.getUTCDate() + days - 1);
+  const to = last.toISOString().slice(0, 10), all = $('all').checked;
+  const list = data.reservations
+    .filter(r => !r.deleted_at && (all || !/cancel|no_show|rejected/.test(r.status || '')))
+    .filter(r => day(r.reserved_start_at) >= from && day(r.reserved_start_at) <= to)
+    .sort((a, b) => String(a.reserved_start_at).localeCompare(String(b.reserved_start_at)));
+  const paper = openPreview();
+  el('h1', '予約表　' + from + (days > 1 ? ' 〜 ' + to : ''), paper);
+  el('p', data.generated + ' 時点のバックアップ／' + list.length + '件', paper).className = 'meta';
+  let current = '', table;
+  for (const r of list) {
+    const c = data.customers.get(r.customer_id) || {};
+    if (day(r.reserved_start_at) !== current) {
+      current = day(r.reserved_start_at);
+      el('h2', current + '（' + '日月火水木金土'[new Date(current + 'T00:00:00').getDay()] + '）', paper);
+      table = el('table', null, paper);
+      const head = el('tr', null, table);
+      for (const name of ['時刻', 'お名前', '電話', 'メニュー', '状態', 'メモ']) el('th', name, head);
+    }
+    const tr = el('tr', null, table);
+    for (const value of [minute(r.reserved_start_at).slice(11) + (r.reserved_end_at ? '〜' + minute(r.reserved_end_at).slice(11) : ''),
+      c.full_name, c.phone, r.menu_name, STATUS[r.status] || r.status, [r.notes, c.notes].filter(Boolean).join('\n')]) el('td', value, tr);
+  }
+  if (!list.length) el('p', 'この期間の予約はありません。', paper);
+}
+
+const PARTS = [['basic', '基本情報', true], ['interview', '事前インタビュー', true], ['sheet', 'カウンセリングシート', true],
+  ['consent', '同意書', true], ['karte', 'カルテ', true], ['history', '来店履歴', true], ['images', '写真・スキャン', false]];
+
+function printCustomer(customer, parts) {
+  const rows = table => (data.tables.get(table) || []).filter(r => r.customer_id === customer.id && !r.deleted_at);
+  const newest = (table, key) => rows(table).sort((a, b) => String(b[key] || '').localeCompare(String(a[key] || '')));
+  const paper = openPreview();
+  el('h1', (customer.full_name || '(名前なし)') + ' 様', paper);
+  el('p', [customer.full_name_kana, data.generated + ' 時点のバックアップ'].filter(Boolean).join('　／　'), paper).className = 'meta';
+  const section = (title, list, draw) => {
+    if (!list.length) return;
+    el('h2', title, paper);
+    for (const row of list) draw(row);
+  };
+
+  if (parts.has('basic')) {
+    el('h2', '基本情報', paper);
+    kvTable([['お名前', customer.full_name], ['ふりがな', customer.full_name_kana], ['電話番号', customer.phone], ['メール', customer.email],
+      ['生年月日', customer.birth_date], ['郵便番号', customer.postal_code], ['ご住所', customer.address], ['ご職業', customer.occupation], ['メモ', customer.notes]], paper);
+  }
+  if (parts.has('interview')) section('事前インタビュー', newest('precheck_interviews', 'submitted_at'), row => {
+    el('h3', '提出日時 ' + minute(row.submitted_at), paper);
+    answers(parseJson(row.payload_json), data.labels.interview, paper);
+  });
+  if (parts.has('sheet')) section('カウンセリングシート', newest('precheck_counseling_sheets', 'submitted_at'), row => {
+    const sheet = data.labels.sheets[row.sheet_type];
+    el('h3', (SHEET_TYPES[row.sheet_type] || sheet?.label || row.sheet_type) + '　提出日時 ' + minute(row.submitted_at), paper);
+    answers(parseJson(row.payload_json), sheet?.fields || new Map(), paper);
+  });
+  if (parts.has('consent')) section('同意書', newest('precheck_consents', 'agreed_at'), row => consentDoc(row, paper));
+  if (parts.has('karte')) section('カルテ', newest('customer_kartes', 'karte_date'), row => {
+    el('h3', [day(row.karte_date), row.menu_name, row.staff].filter(Boolean).join('　'), paper);
+    el('p', row.note, paper);
+  });
+  if (parts.has('history')) {
+    const visits = newest('reservations', 'reserved_start_at');
+    if (visits.length) {
+      el('h2', '来店履歴（' + visits.length + '件）', paper);
+      const table = el('table', null, paper), head = el('tr', null, table);
+      for (const name of ['日時', 'メニュー', '状態', 'メモ']) el('th', name, head);
+      for (const r of visits) {
+        const tr = el('tr', null, table);
+        for (const value of [minute(r.reserved_start_at), r.menu_name, STATUS[r.status] || r.status, r.notes]) el('td', value, tr);
+      }
+    }
+  }
+  if (parts.has('images')) {
+    const found = new Set();
+    for (const table of ['sheet_scans', 'customer_photos']) for (const row of rows(table)) for (const path of filesOfRow(table, row)) {
+      if (!/_thumb\./.test(path)) found.add(path);
+    }
+    if (found.size) {
+      el('h2', '写真・スキャン', paper);
+      for (const path of found) {
+        if (/\.(jpe?g|png|webp|gif)$/i.test(path)) image(fileUrl(path), 'photo', paper);
+        else {
+          const p = el('p', 'PDFの書類はここに印刷されません。開いて印刷してください: ', paper);
+          fileLink(path, p);
+        }
+      }
+    }
+  }
+}
+
+// ===== タブレット用データ(書類アプリ用)=====
+// 本番 api/precheck-common.php の precheckInterviewFieldSchema() / precheckInterviewSchema() /
+// precheckCounselingSheetTemplates() と同じ組み立て方を、バックアップ内の settings.php で行う。
+const values = v => (v && typeof v === 'object') ? Object.values(v) : [];
+const INTERVIEW_DEFAULTS = [
+  ['referrer_name','紹介者名','text',10],['choose_reason','当サロンをお選びいただいた理由','textarea',20],
+  ['lead_sources','当店を知ったきっかけ','checkbox_group',30,null,null],['lead_other','その他のきっかけ','text',40],
+  ['salon_experience','リラクゼーション・エステサロン等の経験','select',50,null,[['','未選択'],['yes','はい'],['no','いいえ']]],
+  ['experience_frequency_count','頻度 回数','text',60],['experience_frequency_unit','頻度 単位','select',70,null,[['','未選択'],['week','週'],['month','月'],['year','年']]],
+  ['allergy_status','アレルギー','select',80,null,[['','未選択'],['none','なし'],['yes','あり']]],['allergy_detail','アレルギー詳細','textarea',90],
+  ['medical_history_status','持病','select',100,null,[['','未選択'],['none','なし'],['yes','あり']]],['medical_history_detail','持病詳細','textarea',110],
+  ['hospital_visit_status','通院中','select',120,null,[['','未選択'],['none','なし'],['yes','あり']]],['hospital_visit_detail','通院中詳細','textarea',130],
+  ['full_name','お名前','text',200,'full_name',[],true],['full_name_kana','ふりがな','text',210,'full_name_kana'],['birth_date','生年月日','date',220,'birth_date'],
+  ['phone','電話番号','text',230,'phone'],['postal_code','郵便番号','text',240,'postal_code'],['address','ご住所','textarea',250,'address'],
+  ['occupation','ご職業','text',260,'occupation'],['experienced_treatments','これまで受けたことのある施術','checkbox_group',300,null,null],
+  ['experienced_treatments_other','施術経験 その他','text',310],['concerns','ご要望やご不安なこと','textarea',400],
+].map(([key,label,type,sort,customer_field=null,options=[],required=false]) => ({key,label,type,sort,customer_field,options,required,visible:true}));
+
+const FIELD_PROPS = ['label','required','visible','sort','type','options','help_text','visibility_scope','conditional_rules','submitted_by'];
+function overrideField(field, ov) {
+  if (ov.__deleted) { field.visible = false; field.__deleted = true; }
+  for (const k of FIELD_PROPS) {
+    if (!(k in ov) || ov[k] === null) continue;
+    if (k === 'visible' && ov.__deleted) continue;
+    if (k === 'type' && ov.type === '') continue;
+    if (k === 'options' && typeof ov.options !== 'object') continue;
+    field[k] = ov[k];
+  }
+}
+function mergeFields(defaults, overrides) {
+  const list = defaults.map(f => ({...f})), have = new Set(list.map(f => f.key)), map = new Map();
+  for (const ov of values(overrides)) if (ov && ov.key !== undefined) map.set(String(ov.key), ov);
+  if (!map.size) return list;
+  for (const f of list) if (map.has(f.key)) overrideField(f, map.get(f.key));
+  for (const [key, ov] of map) {
+    if (have.has(key) || key === '' || ov.__deleted) continue;
+    const f = {key, label: String(ov.label ?? key), type: String(ov.type || 'text'), required: !!ov.required,
+      visible: !('visible' in ov) || !!ov.visible, sort: 'sort' in ov ? Number(ov.sort) : 900, options: typeof ov.options === 'object' && ov.options ? ov.options : []};
+    overrideField(f, {...ov, __deleted: false});
+    list.push(f);
+  }
+  return list.sort((a, b) => (a.sort || 0) - (b.sort || 0));
+}
+
+const AFTER_FIELDS = [
+  ['after_taikan','今のお身体の感じ（複数選択可）','checkbox_group',10,['休まった感じ','力が抜けた感じ','身体が軽い感じ','あたたかい感じ','眠気がある','身体が重い感じ','変化は分かりにくい','まだ気になるところがある']],
+  ['after_taikan_memo','体感メモ','textarea',15],
+  ['after_tsuyosa','強さや触れ方はいかがでしたか','checkbox_group',20,['ちょうどよい','弱めがよい','しっかりめがよい','部位によって調整が必要','強い圧は苦手','やさしい触れ方が合っている']],
+  ['after_tsuyosa_memo','強さ・触れ方メモ','textarea',25],
+  ['after_taisei','体勢や室温・香りはいかがでしたか','checkbox_group',30,['特になし','うつ伏せに配慮','仰向けに配慮','横向き希望','枕・クッション調整','膝下クッション必要','室温高め','室温低め','香りなし希望','香り控えめ希望','音楽小さめ希望','静かな方がよい']],
+  ['after_taisei_memo','環境メモ','textarea',35],
+  ['after_koe','施術中の声かけ量はいかがでしたか','checkbox_group',40,['今回くらいでよい','静かに過ごしたい','必要な確認のみ','体勢変更時のみ声かけ','もう少し声かけがあると安心']],
+  ['after_koe_memo','声かけメモ','textarea',45],
+  ['after_menu_dry','ドライケアについて','checkbox_group',50,['服の上からで不快感なし','重点部位あり','控えめにした部位あり']],
+  ['after_menu_lymph','オイルトリートメントについて','checkbox_group',55,['オイルの質感は合っていた','香りは合っていた','前面施術（仰向け）に安心感があった','タオルワークに気になる点はなかった']],
+  ['after_menu_soft','ソフトタッチについて','checkbox_group',60,['静かに過ごせた','声かけ量は合っていた','身体を預けられた感じがあった']],
+  ['after_menu_maternity','マタニティ施術について','checkbox_group',65,['横向き体勢は楽だった','クッション位置は合っていた','室温・香りに問題なし','施術中・後の体調変化なし','体調変化あり（要メモ）']],
+  ['after_menu_maternity_memo','体調メモ（マタニティ）','textarea',67],
+  ['after_menu_consult','メニューについて','checkbox_group',70,['選んだメニューは合っていた','次回は同じメニューを希望','次回は別メニューを検討']],
+  ['after_menu_consult_next','次回メニュー候補','text',72],
+  ['after_moshiokuri','次回への申し送り（次回来店時に自動で表示されます）','checkbox_group',100,['圧は弱めから開始','強い圧は避ける','静かに過ごす希望','香りは無香料','避ける部位あり','重点部位あり','横向き希望','うつ伏せ時間に配慮','枕・クッション調整']],
+  ['after_juuten_bui','重点部位','text',105],['after_hikaeme_bui','控えめにする部位','text',110],['after_sakeru_bui','避ける部位','text',115],
+  ['after_moshiokuri_memo','申し送りメモ・総合','textarea',120],
+  ['after_jikai_yotei','次回のご来店目安','select',130,[['','未選択'],['2w','2週間前後'],['3w','3週間前後'],['4w','4週間前後'],['fujo','不定期'],['mitei','未定']]],
+].map(([key,label,type,sort,options=[]]) => ({key,label,type,sort,options,required:false,visible:true,submitted_by:'staff'}));
+
+let extraSheets = null;   // 管理画面から書き出したシートの形(任意)。あればバックアップ内の設定より優先する
+function buildCounselingSheets(precheck) {
+  const cs = {...(precheck.counseling_sheets || {}), ...(extraSheets || {})};
+  const sheets = [
+    {type:'male', label:'男性カウンセリングシート', version:'2026-04-16', fields:[]},
+    {type:'female_dry', label:'女性ドライ カウンセリングシート', version:'2026-04-16', fields:[]},
+    {type:'female_lymph', label:'女性リンパ カウンセリングシート', version:'2026-04-16', fields:[]},
+    {type:'female_softtouch', label:'女性ソフトタッチ カウンセリングシート', version:'2026-04-16', fields:[]},
+    {type:'after_counseling', label:'アフターカウンセリングシート', version:'2026-05-31', staff_only:true, fields:AFTER_FIELDS},
+  ];
+  const fixed = new Set(sheets.map(x => x.type));
+  for (const [type, sheet] of Object.entries(cs)) {
+    if (!sheet || typeof sheet !== 'object' || fixed.has(type) || !sheet.__custom || !/^[A-Za-z0-9_]+$/.test(type)) continue;
+    sheets.push({type, label: String(sheet.label ?? type), version: String(sheet.version ?? '2026-05-01'), fields: values(sheet.fields).filter(f => f && typeof f === 'object')});
+  }
+  for (const sheet of sheets) {
+    if (!fixed.has(sheet.type)) continue;
+    const ov = cs[sheet.type] || {};
+    if ('label' in ov) sheet.label = String(ov.label);
+    if ('version' in ov) sheet.version = String(ov.version);
+    sheet.fields = mergeFields(sheet.fields, ov.fields);
+  }
+  return sheets;
+}
+
+function buildTabletData() {
+  const precheck = data.precheck || {}, iv = precheck.interview || {};
+  const lines = (v, d) => { const a = values(v).map(x => String(x).trim()).filter(Boolean); return a.length ? a : d; };
+  const lastVisit = new Map();
+  for (const r of data.reservations) {
+    if (r.deleted_at || /cancel|no_show|rejected/.test(r.status || '') || String(r.reserved_start_at) > data.generated) continue;
+    const d = String(r.reserved_start_at || '').slice(0, 10);
+    if (d > (lastVisit.get(r.customer_id) || '')) lastVisit.set(r.customer_id, d);
+  }
+  const customers = [];
+  for (const c of data.customers.values()) {
+    if (c.deleted_at || String(c.is_test ?? '0') === '1') continue;
+    customers.push({id: Number(c.id), full_name: c.full_name || '', full_name_kana: c.full_name_kana || '', phone: c.phone || '',
+      gender: c.gender || '', birth_date: c.birth_date || '', postal_code: c.postal_code || '', address: c.address || '',
+      occupation: c.occupation || '', last_visit: lastVisit.get(c.id) || ''});
+  }
+  // 同意書: 実際にお客様が同意した文面(document_snapshot)のうち、種類ごとに一番新しいもの
+  const consents = new Map();
+  for (const row of data.tables.get('precheck_consents') || []) {
+    let snap; try { snap = JSON.parse(row.document_snapshot); } catch (e) { continue; }
+    const t = snap && snap.template;
+    if (!t || typeof t !== 'object') continue;
+    const addenda = values(t.addenda).map(a => String(a.code || a.title || '')).filter(Boolean);
+    const key = String(row.document_title || t.title || '同意書') + '|' + addenda.join(',');
+    const prev = consents.get(key);
+    const entry = {key, title: String(row.document_title || t.title || '同意書'), addenda: values(t.addenda).map(a => String(a.title || a.code || '')),
+      version: String(row.consent_version || t.version || ''), last_used: String(row.agreed_at || ''), count: (prev ? prev.count : 0) + 1, template: t};
+    if (!prev || entry.last_used >= prev.last_used) consents.set(key, entry); else prev.count++;
+  }
+  return {
+    format: 'AGURA-TABLET-1', created_at: new Date().toISOString(), backup_generated: data.generated,
+    customers,
+    interview: {version: String(iv.version || '2026-04-16'), fields: mergeFields(INTERVIEW_DEFAULTS, iv.fields),
+      lead_sources: lines(iv.lead_sources, ['ご紹介','ホームページ','チラシ','看板・通りすがり','ホットペッパービューティー','Instagram','YouTube','Threads','その他']),
+      treatments: lines(iv.treatments, ['リンパトリートメント','オイルトリートメント','フットトリートメント','筋膜リリース','ヘッドスパ','フェイシャル','もみほぐし','その他'])},
+    counseling: buildCounselingSheets(precheck),
+    consents: [...consents.values()].sort((a, b) => b.last_used.localeCompare(a.last_used)),
+  };
+}
+
+// AGURA-SEALED-1: パスコード(PBKDF2-SHA256)→AES-256-GCM。中身はgzipしたJSON
+async function sealText(pass, kind, obj) {
+  const te = new TextEncoder(), salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12)), iter = 310000;
+  const base = await crypto.subtle.importKey('raw', te.encode(pass.normalize('NFKC')), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey({name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iter}, base, {name: 'AES-GCM', length: 256}, false, ['encrypt']);
+  const zipped = new Uint8Array(await new Response(new Blob([te.encode(JSON.stringify(obj))]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({name: 'AES-GCM', iv}, key, zipped));
+  const b64 = b => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s); };
+  return JSON.stringify({format: 'AGURA-SEALED-1', kind, iter, salt: b64(salt), iv: b64(iv), data: b64(sealed)});
+}
+
+$('tsheets').onchange = async () => {
+  const msg = $('tsheetsmsg'), f = $('tsheets').files[0];
+  extraSheets = null; msg.textContent = '';
+  if (!f) return;
+  try {
+    const j = JSON.parse(await f.text()), cs = j && j.templates && j.templates.counseling_sheets;
+    if (!cs || typeof cs !== 'object' || Array.isArray(cs)) throw new Error('カウンセリングシートの書き出しファイルではありません');
+    extraSheets = cs;
+    msg.textContent = '読み込みました: ' + Object.values(cs).map(x => String((x && x.label) || '')).filter(Boolean).join(' / ');
+  } catch (e) {
+    $('tsheets').value = ''; msg.textContent = '読み込めませんでした: ' + e.message;
+  }
+};
+
+$('texport').onclick = async () => {
+  const pass = $('tpass').value, msg = $('tmsg');
+  if (pass.length < 6) { msg.textContent = 'パスコードは6文字以上にしてください。'; return; }
+  if (pass !== $('tpass2').value) { msg.textContent = '2つのパスコードが一致しません。'; return; }
+  msg.textContent = '作っています…';
+  try {
+    const tablet = buildTabletData();
+    const text = await sealText(pass, 'tablet-data', tablet);
+    const a = el('a', null, document.body);
+    a.href = URL.createObjectURL(new Blob([text], {type: 'application/octet-stream'}));
+    a.download = 'agura-tablet-data-' + data.generated.slice(0, 10).replace(/-/g, '') + '.agtab';
+    a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+    $('tpass').value = $('tpass2').value = '';
+    msg.textContent = '書き出しました（お客様 ' + tablet.customers.length + ' 人／同意書 ' + tablet.consents.length + ' 種類／カウンセリングシート ' + tablet.counseling.length + ' 種類）。USBでタブレットに入れてください。パスコードは書類アプリで使います。';
+  } catch (e) {
+    msg.textContent = '書き出せませんでした: ' + e.message;
+  }
+};
+
+let page = 0;
+function showTable() {
+  const table = $('tsel').value, query = $('tq').value.toLowerCase(), box = $('tbody');
+  box.textContent = '';
+  let rows = data.tables.get(table);
+  if (query) rows = rows.filter(r => Object.values(r).some(v => String(v ?? '').toLowerCase().includes(query)));
+  page = Math.max(0, Math.min(page, Math.ceil(rows.length / 100) - 1));
+  $('tinfo').textContent = rows.length + ' 件' + (rows.length > 100 ? '（' + (page * 100 + 1) + '件目から）' : '');
+  if (!rows.length) { el('p', 'データはありません。', box); return; }
+  const t = el('table', null, box), head = el('tr', null, t), columns = Object.keys(rows[0]);
+  for (const c of columns) el('th', c, head);
+  for (const row of rows.slice(page * 100, page * 100 + 100)) {
+    const tr = el('tr', null, t);
+    for (const c of columns) {
+      const v = String(row[c] ?? '');
+      const td = el('td', v.length > 300 ? null : v, tr);
+      if (v.length > 300) { const d = el('details', null, td); el('summary', v.slice(0, 60) + '…', d); showValue(v, d); }
+    }
+  }
+}
+
+function showFiles() {
+  const box = $('flist');
+  if (box.firstChild) return;
+  const folders = new Map();
+  for (const path of [...data.files.keys()].sort()) {
+    const folder = path.slice(0, path.lastIndexOf('/')) || '(直下)';
+    if (!folders.has(folder)) folders.set(folder, []);
+    folders.get(folder).push(path);
+  }
+  for (const [folder, paths] of folders) {
+    const section = el('details', null, box);
+    el('summary', folder + '　' + paths.length + '件', section);
+    // 開いたときだけ画像を作る(件数が多くても固まらないように)
+    section.ontoggle = () => {
+      if (!section.open || section.querySelector('.files')) return;
+      const files = el('div', null, section); files.className = 'files';
+      for (const path of paths) fileLink(path, files);
+    };
+  }
+}
+
+for (const button of document.querySelectorAll('nav button[data-tab]')) button.onclick = () => {
+  for (const other of document.querySelectorAll('nav button[data-tab]')) {
+    other.classList.toggle('on', other === button);
+    $('tab-' + other.dataset.tab).hidden = other !== button;
+  }
+  if (button.dataset.tab === 'files') showFiles();
+};
+
+$('go').onclick = async () => {
+  const archive = $('archive').files[0], key = $('key').files[0];
+  if (!archive || !key) { $('msg').textContent = 'バックアップと復号鍵の両方を選んでください。'; return; }
+  $('go').disabled = true;
+  $('msg').textContent = '開いています…';
+  try {
+    const {sql, files, precheck} = await decryptSql(await archive.arrayBuffer(), await key.text());
+    const tables = readTables(sql);
+    const reservations = tables.get('reservations') || [];
+    const customers = new Map((tables.get('customers') || []).map(c => [c.id, c]));
+    if (!reservations.length) throw new Error('予約データを読み取れませんでした。');
+    data = {tables, reservations, customers, files, precheck, generated: '', labels: buildLabels(precheck)};
+    const generated = (sql.match(/^-- Generated: (.+)$/m) || [])[1] || '不明';
+    data.generated = generated;
+    $('stamp').textContent = 'これは ' + generated + ' 時点のデータです。これより後の予約・変更・キャンセルは含まれていません。（表 ' + tables.size + '／予約 ' + reservations.length + ' 件／顧客 ' + customers.size + ' 人／写真・PDF等 ' + files.size + ' 件）';
+    const now = new Date();
+    $('from').value = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    for (const name of [...tables.keys()].sort((a, b) => (NAMES[b] ? 1 : 0) - (NAMES[a] ? 1 : 0) || a.localeCompare(b))) {
+      el('option', label(name) + '　' + tables.get(name).length + '件', $('tsel')).value = name;
+    }
+    $('open').hidden = true; $('view').hidden = false;
+    $('msg').textContent = '';
+    render(); showCustomers(); showTable();
+  } catch (e) {
+    $('msg').textContent = e.message;
+  }
+  $('go').disabled = false;
+};
+$('printResv').onclick = printReservations;
+for (const id of ['from', 'q', 'all']) $(id).addEventListener('input', render);
+$('cq').addEventListener('input', showCustomers);
+$('tsel').addEventListener('input', () => { page = 0; showTable(); });
+$('tq').addEventListener('input', () => { page = 0; showTable(); });
+$('prev').onclick = () => { page--; showTable(); };
+$('next').onclick = () => { page++; showTable(); };
+</script>
+</body>
+</html>

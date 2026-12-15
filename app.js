@@ -8,7 +8,7 @@
  */
 'use strict';
 (() => {
-const APP_VERSION = '2026-12-15.6';
+const APP_VERSION = '2026-12-15.8';
 const ITER = 310000;
 const IDLE_LOCK_MS = 10 * 60 * 1000;
 // 長いパスコードで開いてから、この時間までは、お客様ごとのロックを暗証番号で開ける。過ぎたら長いパスコードに戻る
@@ -227,6 +227,8 @@ function lockScreen() {
   if (pinSession()) return pinScreen();
   fullLockScreen();
 }
+// 書類の途中でやめる・書き終えたとき。本番はロック(暗証番号)へ、お試しモードはそのままホームへ
+function backToStaff() { if (S.test) home(); else lockScreen(); }
 // 長いパスコードの画面。鍵をメモリから消す
 function fullLock() { S.unlockedAt = 0; fullLockScreen(); }
 async function afterUnlock() {
@@ -369,6 +371,7 @@ async function home(note) {
     h('section', {class: 'card'},
       h('button', {class: 'wide', text: '記入した書類　' + recs.length + '件' + (unsent ? '（まだ送っていない ' + unsent + '件）' : ''), onclick: recordsScreen}),
       S.test ? null : h('button', {class: 'wide', text: '名簿・書類の形を新しくする（タブレット用データを読み込む）', onclick: updateDataScreen}),
+      S.test ? null : h('button', {class: 'wide', text: 'バックアップビューアーを開く（バックアップの中身を見る・タブレット用データを作る）', onclick: () => window.open('backup-viewer.html', '_blank', 'noopener')}),
       S.test ? null : h('button', {class: 'wide', text: '暗証番号を変える', onclick: () => pinSetupScreen(() => home('暗証番号を変えました。'), true)}),
       S.test ? null : h('button', {class: 'wide', text: '今日の作業を終える（長いパスコードでロック）', onclick: fullLock}),
       S.test ? null : h('button', {class: 'wide', text: 'お試しモード（いまの書類の形と、架空のお客様で練習する）', onclick: () => startTest({interview: S.data.interview, counseling: S.data.counseling, consents: S.data.consents})})),
@@ -447,7 +450,7 @@ function handOver() {
     h('p', {text: (S.customer.full_name || '') + ' 様　／　' + S.plan.forms.map(f => FORM_NAMES[f]).join(' → ')}),
     h('button', {class: 'primary big', text: 'はじめる', onclick: nextForm}),
     // この画面ではもうお客様が持っていることがあるので、やめるときもロック(暗証番号)を通す
-    h('p', null, h('button', {class: 'ghost', text: 'やめる', onclick: async () => { if (await ask('記入をやめますか？', 'やめる', '続ける')) lockScreen(); }}))));
+    h('p', null, h('button', {class: 'ghost', text: 'やめる', onclick: async () => { if (await ask('記入をやめますか？', 'やめる', '続ける')) backToStaff(); }}))));
 }
 function nextForm() {
   const form = S.plan.forms[S.plan.index];
@@ -461,7 +464,7 @@ function steps() {
   return h('div', {class: 'steps'}, S.plan.forms.map((f, i) => h('span', {class: i < S.plan.index ? 'done' : i === S.plan.index ? 'now' : '', text: (i + 1) + '. ' + FORM_NAMES[f]})));
 }
 async function cancelForm() {
-  if (await ask('記入をやめますか？ このページの入力内容は保存されません。', 'やめる', '続ける')) lockScreen();
+  if (await ask('記入をやめますか？ このページの入力内容は保存されません。', 'やめる', '続ける')) backToStaff();
 }
 async function finishForm(form, body) {
   await saveRecord(form, body);
@@ -472,7 +475,7 @@ function thanks() {
   render('thanks', h('div', {class: 'thanks'},
     h('h1', {text: 'ご記入ありがとうございました'}),
     h('p', {text: 'タブレットをスタッフにお返しください。'}),
-    h('button', {class: 'primary big', text: 'スタッフに戻す', onclick: lockScreen})));
+    h('button', {class: 'primary big', text: 'スタッフに戻す', onclick: backToStaff})));
 }
 function formHeader(title, onCancel) {
   return h('div', null, h('div', {class: 'top'}, h('h1', {class: 'grow', text: title}), h('button', {text: '中止', onclick: onCancel || cancelForm})), steps());
@@ -842,11 +845,11 @@ async function recordDetail(key, note) {
 function editRecord(entry) {
   const r = entry.record, d = r[r.form];
   // 修正の画面はお客様が操作することもあるので、やめたときも保存したときと同じくロック画面へ戻す(パスコードなしでスタッフ画面に入れないように)
-  const back = async () => { if (await ask('修正をやめますか？ 直した内容は保存されません。', 'やめる', '続ける')) lockScreen(); };
+  const back = async () => { if (await ask('修正をやめますか？ 直した内容は保存されません。', 'やめる', '続ける')) backToStaff(); };
   const saved = () => render('thanks', h('div', {class: 'thanks'},
     h('h1', {text: '修正を保存しました'}),
     h('p', {text: 'タブレットをスタッフにお返しください。'}),
-    h('button', {class: 'primary big', text: 'スタッフに戻す', onclick: lockScreen})));
+    h('button', {class: 'primary big', text: 'スタッフに戻す', onclick: backToStaff})));
   if (r.form === 'consent') {
     consentForm({key: d.document_key, title: d.document_title, version: d.consent_version, template: d.template},
       {initial: d, onCancel: back, onSave: async body => { await updateRecord(entry, body); saved(); }});
